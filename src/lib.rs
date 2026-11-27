@@ -7,6 +7,7 @@
 //! evaluates the same weights on traversable cells only. All three implement
 //! [`Solver`] for graphs with at most [`MAX_DEGREE`] neighbours per cell.
 
+mod kintali_auxiliary;
 mod kintali;
 mod kintali_partition;
 mod kintali_quotient;

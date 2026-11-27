@@ -1,0 +1,231 @@
+//! Radial auxiliary metric for owner-coordinate computation.
+
+use std::fmt;
+
+use crate::kintali_owner::OwnerGraph;
+use crate::kintali_preprocess::SourceGraph;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum AuxiliaryError {
+    ArithmeticOverflow,
+    DisconnectedAuxiliaryGraph,
+    MissingRouteCertificate { original_edge: usize },
+}
+
+impl fmt::Display for AuxiliaryError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::ArithmeticOverflow => f.write_str("auxiliary edge weight overflow"),
+            Self::DisconnectedAuxiliaryGraph => f.write_str("auxiliary graph is disconnected"),
+            Self::MissingRouteCertificate { original_edge } => {
+                write!(f, "missing route certificate for edge {original_edge}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for AuxiliaryError {}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct AuxiliaryEdge {
+    pub(crate) u: usize,
+    pub(crate) v: usize,
+    pub(crate) weight: u128,
+    pub(crate) original_edge: Option<usize>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct AuxiliaryGraph {
+    /// All pivots are represented by vertex zero.
+    pub(crate) vertex_count: usize,
+    /// Auxiliary IDs for source-graph vertices; all pivots map to zero.
+    pub(crate) vertex_map: Vec<usize>,
+    pub(crate) radial_edges: Vec<AuxiliaryEdge>,
+    /// Minimum spanning tree of radial edges and owner spokes.
+    pub(crate) tree_edges: Vec<AuxiliaryEdge>,
+}
+
+struct Dsu {
+    parent: Vec<usize>,
+    size: Vec<usize>,
+}
+
+impl Dsu {
+    fn new(count: usize) -> Self {
+        Self {
+            parent: (0..count).collect(),
+            size: vec![1; count],
+        }
+    }
+
+    fn find(&mut self, mut vertex: usize) -> usize {
+        while self.parent[vertex] != vertex {
+            self.parent[vertex] = self.parent[self.parent[vertex]];
+            vertex = self.parent[vertex];
+        }
+        vertex
+    }
+
+    fn union(&mut self, u: usize, v: usize) -> bool {
+        let (mut u, mut v) = (self.find(u), self.find(v));
+        if u == v {
+            return false;
+        }
+        if self.size[u] < self.size[v] {
+            std::mem::swap(&mut u, &mut v);
+        }
+        self.parent[v] = u;
+        self.size[u] += self.size[v];
+        true
+    }
+}
+
+/// Identifies owner pivots, classifies radial edges, and builds the auxiliary MST.
+pub(crate) fn build(
+    graph: &SourceGraph,
+    owners: &OwnerGraph,
+) -> Result<AuxiliaryGraph, AuxiliaryError> {
+    let vertex_count = owners.decomposition.owner.len();
+    let mut vertex_map = vec![0; vertex_count];
+    let mut next_id = 1;
+    for (vertex, mapped) in vertex_map.iter_mut().enumerate() {
+        if owners.decomposition.owner[vertex] != vertex {
+            *mapped = next_id;
+            next_id += 1;
+        }
+    }
+
+    let mut request_by_original_edge = vec![None; graph.edges.iter().map(|edge| edge.original_edge).max().map_or(0, |id| id + 1)];
+    for (request_index, request) in owners.requests.iter().enumerate() {
+        request_by_original_edge[request.original_edge] = Some(request_index);
+    }
+
+    let mut radial_edges = Vec::with_capacity(graph.edges.len());
+    for edge in &graph.edges {
+        let owner_u = owners.decomposition.owner[edge.u];
+        let owner_v = owners.decomposition.owner[edge.v];
+        let detour = if owner_u == owner_v {
+            0
+        } else {
+            let request_index = request_by_original_edge
+                .get(edge.original_edge)
+                .and_then(|index| *index)
+                .ok_or(AuxiliaryError::MissingRouteCertificate {
+                    original_edge: edge.original_edge,
+                })?;
+            let dictionary_index = *owners
+                .route_certificates
+                .request_indices
+                .get(request_index)
+                .ok_or(AuxiliaryError::MissingRouteCertificate {
+                    original_edge: edge.original_edge,
+                })?;
+            let name = *owners
+                .route_certificates
+                .dictionary
+                .get(dictionary_index)
+                .ok_or(AuxiliaryError::MissingRouteCertificate {
+                    original_edge: edge.original_edge,
+                })?;
+            let factor = 1_u128
+                .checked_shl(owners.route_certificates.common_factor.exponent)
+                .ok_or(AuxiliaryError::ArithmeticOverflow)?;
+            name.checked_mul(factor)
+                .ok_or(AuxiliaryError::ArithmeticOverflow)?
+        };
+        if detour
+            .checked_mul(2)
+            .ok_or(AuxiliaryError::ArithmeticOverflow)?
+            > u128::from(edge.weight)
+        {
+            continue;
+        }
+        let weight = u128::from(edge.weight)
+            .checked_add(detour)
+            .ok_or(AuxiliaryError::ArithmeticOverflow)?;
+        let u = vertex_map[edge.u];
+        let v = vertex_map[edge.v];
+        if u != v {
+            radial_edges.push(AuxiliaryEdge {
+                u,
+                v,
+                weight,
+                original_edge: Some(edge.original_edge),
+            });
+        }
+    }
+
+
+    let mut candidates = radial_edges.clone();
+    for vertex in 0..vertex_count {
+        let owner = owners.decomposition.owner[vertex];
+        if vertex != owner {
+            candidates.push(AuxiliaryEdge {
+                u: 0,
+                v: vertex_map[vertex],
+                weight: owners.decomposition.radius[vertex],
+                original_edge: None,
+            });
+        }
+    }
+    candidates.sort_by_key(|edge| (edge.weight, edge.original_edge, edge.u, edge.v));
+    let mut dsu = Dsu::new(next_id);
+    let mut tree_edges = Vec::with_capacity(next_id.saturating_sub(1));
+    for edge in candidates {
+        if dsu.union(edge.u, edge.v) {
+            tree_edges.push(edge);
+        }
+    }
+    if tree_edges.len() != next_id.saturating_sub(1) {
+        return Err(AuxiliaryError::DisconnectedAuxiliaryGraph);
+    }
+    Ok(AuxiliaryGraph {
+        vertex_count: next_id,
+        vertex_map,
+        radial_edges,
+        tree_edges,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keeps_intraowner_edges_and_contracts_pivots_to_root() {
+        let graph = crate::kintali_preprocess::preprocess(
+            3,
+            &[(0, 1, 2), (1, 2, 3), (0, 2, 10)],
+            0,
+        )
+        .unwrap();
+        let owners = crate::kintali_owner::build_owner_graph(&graph, 3).unwrap();
+        let auxiliary = build(&graph, &owners).unwrap();
+
+        assert_eq!(auxiliary.vertex_map[owners.decomposition.pivots[0]], 0);
+        assert_eq!(auxiliary.vertex_count, 3);
+        assert!(auxiliary
+            .radial_edges
+            .iter()
+            .any(|edge| edge.original_edge == Some(0) && edge.weight == 2));
+        assert_eq!(auxiliary.tree_edges.len(), auxiliary.vertex_count - 1);
+    }
+
+    #[test]
+    fn filters_an_interowner_edge_when_its_certified_detour_is_too_large() {
+        let graph = crate::kintali_preprocess::preprocess(
+            3,
+            &[(0, 1, 1), (1, 2, 1), (0, 2, 100)],
+            0,
+        )
+        .unwrap();
+        let owners = crate::kintali_owner::build_owner_graph(&graph, 1).unwrap();
+        let auxiliary = build(&graph, &owners).unwrap();
+
+        assert!(!auxiliary
+            .radial_edges
+            .iter()
+            .any(|edge| edge.original_edge == Some(2)));
+        assert_eq!(auxiliary.tree_edges.len(), auxiliary.vertex_count - 1);
+    }
+}
