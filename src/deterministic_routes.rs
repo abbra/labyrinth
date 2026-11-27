@@ -421,4 +421,59 @@ mod tests {
             assert!(distance <= factor * certificate);
         }
     }
+
+    #[test]
+    fn certifies_requests_across_bottleneck_bands() {
+        let requests = [
+            (0, 1, 1),
+            (1, 2, 3),
+            (0, 2, 100),
+            (3, 4, 1_000),
+            (4, 5, 3_000),
+            (3, 5, 100_000),
+        ];
+        let forest = [
+            SupportEdge {
+                u: 0,
+                v: 1,
+                weight: 1,
+                request: 0,
+            },
+            SupportEdge {
+                u: 1,
+                v: 2,
+                weight: 3,
+                request: 1,
+            },
+            SupportEdge {
+                u: 3,
+                v: 4,
+                weight: 1_000,
+                request: 3,
+            },
+            SupportEdge {
+                u: 4,
+                v: 5,
+                weight: 3_000,
+                request: 4,
+            },
+        ];
+        estimate(6, &forest, &[(0, 2), (3, 5)]).unwrap();
+        let certificates = certify_routes(6, &requests).unwrap();
+        let mut support = crate::WeightedGraph::new(6);
+        for edge in &certificates.support_edges {
+            support
+                .add_edge(edge.u, edge.v, u64::try_from(edge.weight).unwrap())
+                .unwrap();
+        }
+        let factor = 1_u128
+            .checked_shl(certificates.common_factor.exponent)
+            .unwrap();
+        for (i, &(u, v, weight)) in requests.iter().enumerate() {
+            let certificate = certificates.dictionary[certificates.request_indices[i]];
+            assert!(certificate <= weight);
+            let distance = support.shortest_paths(u).unwrap().distances[v].unwrap();
+            assert!(distance <= factor * certificate);
+        }
+    }
 }
