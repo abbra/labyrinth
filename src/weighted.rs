@@ -237,10 +237,10 @@ mod tests {
         }
         for edge in 0..graph.edge_count() {
             let (u, v, weight) = graph.edge(edge).expect("edge id is valid");
-            let weight = Some(u128::from(weight));
+            let weight = u128::from(weight);
             for (from, to) in [(u, v), (v, u)] {
-                if reference[from][to].is_none_or(|known| weight.unwrap() < known) {
-                    reference[from][to] = weight;
+                if reference[from][to].is_none_or(|known| weight < known) {
+                    reference[from][to] = Some(weight);
                 }
             }
         }
@@ -257,9 +257,9 @@ mod tests {
             }
         }
 
-        for source in 0..n {
+        for (source, expected) in reference.iter().enumerate() {
             let paths = graph.shortest_paths(source).expect("valid source");
-            assert_eq!(paths.distances, reference[source]);
+            assert_eq!(&paths.distances, expected);
         }
     }
 
