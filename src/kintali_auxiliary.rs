@@ -50,6 +50,8 @@ pub(crate) struct OwnerTreeProfile {
     pub(crate) parent: Vec<usize>,
     pub(crate) bottleneck: Vec<u128>,
     pub(crate) distance: Vec<u128>,
+    pub(crate) tree_piece: Vec<usize>,
+    pub(crate) graph_piece: Vec<usize>,
 }
 
 impl AuxiliaryGraph {
@@ -60,6 +62,8 @@ impl AuxiliaryGraph {
                 parent: Vec::new(),
                 bottleneck: Vec::new(),
                 distance: Vec::new(),
+                tree_piece: Vec::new(),
+                graph_piece: Vec::new(),
             });
         }
         let mut adjacency = vec![Vec::new(); self.vertex_count];
@@ -88,13 +92,27 @@ impl AuxiliaryGraph {
         if parent.contains(&usize::MAX) {
             return Err(AuxiliaryError::DisconnectedAuxiliaryGraph);
         }
+        let tree_piece = overlapping_pieces(
+            self.vertex_count,
+            &self.tree_edges,
+            &bottleneck,
+            &distance,
+        );
+        let graph_piece = overlapping_pieces(
+            self.vertex_count,
+            &self.radial_edges,
+            &bottleneck,
+            &distance,
+        );
         Ok(OwnerTreeProfile {
             parent,
             bottleneck,
             distance,
+            tree_piece,
+            graph_piece,
         })
-    }
 }
+    }
 
 struct Dsu {
     parent: Vec<usize>,
@@ -129,6 +147,44 @@ impl Dsu {
         self.size[u] += self.size[v];
         true
     }
+}
+
+fn at_most_sixteen_times(value: u128, other: u128) -> bool {
+    match other.checked_mul(16) {
+        Some(limit) => value <= limit,
+        None => true,
+    }
+}
+
+fn overlapping_pieces(
+    vertex_count: usize,
+    edges: &[AuxiliaryEdge],
+    bottleneck: &[u128],
+    distance: &[u128],
+) -> Vec<usize> {
+    let mut dsu = Dsu::new(vertex_count);
+    for edge in edges {
+        if edge.u != 0
+            && edge.v != 0
+            && at_most_sixteen_times(bottleneck[edge.u], distance[edge.v])
+            && at_most_sixteen_times(bottleneck[edge.v], distance[edge.u])
+        {
+            dsu.union(edge.u, edge.v);
+        }
+    }
+
+    let mut component = vec![0; vertex_count];
+    let mut labels = vec![usize::MAX; vertex_count];
+    let mut next_label = 1;
+    for vertex in 1..vertex_count {
+        let root = dsu.find(vertex);
+        if labels[root] == usize::MAX {
+            labels[root] = next_label;
+            next_label += 1;
+        }
+        component[vertex] = labels[root];
+    }
+    component
 }
 
 /// Identifies owner pivots, classifies radial edges, and builds the auxiliary MST.
@@ -277,4 +333,19 @@ mod tests {
             .any(|edge| edge.original_edge == Some(2)));
         assert_eq!(auxiliary.tree_edges.len(), auxiliary.vertex_count - 1);
     }
+    #[test]
+    fn interval_overlap_uses_inclusive_sixteen_to_one_bound() {
+        let edge = AuxiliaryEdge {
+            u: 1,
+            v: 2,
+            weight: 1,
+            original_edge: None,
+        };
+        let at_limit = overlapping_pieces(3, &[edge], &[0, 1, 16], &[0, 1, 16]);
+        assert_eq!(at_limit[1], at_limit[2]);
+
+        let beyond_limit = overlapping_pieces(3, &[edge], &[0, 1, 17], &[0, 1, 17]);
+        assert_ne!(beyond_limit[1], beyond_limit[2]);
+    }
 }
+
