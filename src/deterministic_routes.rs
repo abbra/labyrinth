@@ -1,0 +1,320 @@
+//! Deterministic pivot-route certificates from Kintali, Section 2.
+
+use std::fmt;
+
+use crate::kintali::{estimate_distances, EstimatorError};
+
+/// The common certificate stretch, represented exactly as a power of two.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct CommonFactor {
+    /// The factor is `2^exponent`; keeping the exponent avoids overflow.
+    pub(crate) exponent: u32,
+}
+
+/// A sorted dictionary, support witness, and certificate index for each request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct CertifiedSupportEdge {
+    pub(crate) u: usize,
+    pub(crate) v: usize,
+    pub(crate) weight: u128,
+    pub(crate) request_index: usize,
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct RouteCertificates {
+    pub(crate) dictionary: Vec<u128>,
+    pub(crate) request_indices: Vec<usize>,
+    pub(crate) support_edges: Vec<CertifiedSupportEdge>,
+    pub(crate) common_factor: CommonFactor,
+}
+
+/// Errors raised while constructing route certificates.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum RouteError {
+    VertexOutOfRange { vertex: usize, vertex_count: usize },
+    InvalidEndpoints { request: usize },
+    ZeroRequestWeight { request: usize },
+    DisconnectedSupport,
+    ArithmeticOverflow,
+    Estimator(EstimatorError),
+}
+
+impl fmt::Display for RouteError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::VertexOutOfRange { vertex, vertex_count } =>
+                write!(f, "vertex {vertex} is outside 0..{vertex_count}"),
+            Self::InvalidEndpoints { request } => write!(f, "request {request} has identical endpoints"),
+            Self::ZeroRequestWeight { request } => write!(f, "request {request} has zero weight"),
+            Self::DisconnectedSupport => f.write_str("request endpoints are disconnected in support"),
+            Self::ArithmeticOverflow => f.write_str("route arithmetic overflow"),
+            Self::Estimator(error) => write!(f, "distance estimation failed: {error}"),
+        }
+    }
+}
+
+impl std::error::Error for RouteError {}
+
+impl From<EstimatorError> for RouteError {
+    fn from(error: EstimatorError) -> Self { Self::Estimator(error) }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Request { u: usize, v: usize, weight: u128, input: usize }
+
+#[derive(Clone, Copy, Debug)]
+struct SupportEdge { u: usize, v: usize, weight: u128, request: usize }
+
+struct Dsu { parent: Vec<usize>, size: Vec<usize> }
+impl Dsu {
+    fn new(n: usize) -> Self { Self { parent: (0..n).collect(), size: vec![1; n] } }
+    fn find(&mut self, x: usize) -> usize {
+        if self.parent[x] != x { self.parent[x] = self.find(self.parent[x]); }
+        self.parent[x]
+    }
+    fn union(&mut self, a: usize, b: usize) -> bool {
+        let (mut a, mut b) = (self.find(a), self.find(b));
+        if a == b { return false; }
+        if self.size[a] < self.size[b] { std::mem::swap(&mut a, &mut b); }
+        self.parent[b] = a;
+        self.size[a] += self.size[b];
+        true
+    }
+}
+
+fn ceil_log2(value: usize) -> u32 {
+    if value <= 1 { 0 } else { usize::BITS - (value - 1).leading_zeros() }
+}
+
+fn next_power_exponent(value: u128) -> Result<u32, RouteError> {
+    if value <= 1 { return Ok(0); }
+    let exponent = u128::BITS - (value - 1).leading_zeros();
+    Ok(exponent)
+}
+
+fn checked_pow2(exponent: u32) -> Result<u128, RouteError> {
+    1_u128.checked_shl(exponent).ok_or(RouteError::ArithmeticOverflow)
+}
+
+fn estimate(
+    vertex_count: usize,
+    support: &[SupportEdge],
+    pairs: &[(usize, usize)],
+) -> Result<Vec<u128>, RouteError> {
+    let edges: Vec<_> = support.iter().map(|e| (e.u, e.v, e.weight)).collect();
+    let estimates = estimate_distances(vertex_count, &edges, pairs)?;
+    estimates.query_indices.into_iter().map(|index| {
+        index.map(|i| estimates.table[i]).ok_or(RouteError::DisconnectedSupport)
+    }).collect()
+}
+
+/// Builds deterministic route certificates for positive-weight undirected requests.
+///
+/// Zero-weight physical edges must already have been contracted. Parallel requests are
+/// retained as separate outputs; only the lightest request for an unordered pair participates.
+pub(crate) fn certify_routes(
+    vertex_count: usize,
+    requests: &[(usize, usize, u128)],
+) -> Result<RouteCertificates, RouteError> {
+    let mut input_to_rep = vec![0; requests.len()];
+    let mut ordered: Vec<Request> = Vec::with_capacity(requests.len());
+    for (input, &(u, v, weight)) in requests.iter().enumerate() {
+        for vertex in [u, v] {
+            if vertex >= vertex_count {
+                return Err(RouteError::VertexOutOfRange { vertex, vertex_count });
+            }
+        }
+        if u == v { return Err(RouteError::InvalidEndpoints { request: input }); }
+        if weight == 0 { return Err(RouteError::ZeroRequestWeight { request: input }); }
+        let (u, v) = if u <= v { (u, v) } else { (v, u) };
+        ordered.push(Request { u, v, weight, input });
+    }
+    ordered.sort_by_key(|e| (e.u, e.v, e.weight, e.input));
+    let mut reps: Vec<Request> = Vec::new();
+    for request in ordered {
+        let id = match reps.last() {
+            Some(previous) if (previous.u, previous.v) == (request.u, request.v) => reps.len() - 1,
+            _ => { reps.push(request); reps.len() - 1 }
+        };
+        input_to_rep[request.input] = id;
+    }
+    if reps.is_empty() {
+        return Ok(RouteCertificates { dictionary: Vec::new(), request_indices: Vec::new(), support_edges: Vec::new(), common_factor: CommonFactor { exponent: 0 } });
+    }
+
+    // Kruskal gives the initial support and the exact bottleneck reference for every request.
+    let mut by_weight: Vec<usize> = (0..reps.len()).collect();
+    by_weight.sort_by_key(|&i| (reps[i].weight, i));
+    let mut forest_dsu = Dsu::new(vertex_count);
+    let mut forest = Vec::new();
+    let mut support = Vec::new();
+    for &i in &by_weight {
+        let e = reps[i];
+        if forest_dsu.union(e.u, e.v) {
+            forest.push(SupportEdge { u: e.u, v: e.v, weight: e.weight, request: i });
+            support.push(*forest.last().expect("forest edge was just pushed"));
+        }
+    }
+    let mut tree = vec![Vec::<(usize, u128)>::new(); vertex_count];
+    for edge in &forest { tree[edge.u].push((edge.v, edge.weight)); tree[edge.v].push((edge.u, edge.weight)); }
+    let mut bottleneck = vec![0_u128; reps.len()];
+    for (i, edge) in reps.iter().enumerate() {
+        let mut seen = vec![false; vertex_count];
+        let mut stack = vec![(edge.u, 0_u128)];
+        seen[edge.u] = true;
+        while let Some((v, high)) = stack.pop() {
+            if v == edge.v { bottleneck[i] = high; break; }
+            for &(to, weight) in &tree[v] {
+                if !seen[to] { seen[to] = true; stack.push((to, high.max(weight))); }
+            }
+        }
+    }
+
+    let l = ceil_log2(vertex_count.checked_add(2).ok_or(RouteError::ArithmeticOverflow)?).max(1);
+    let scale = checked_pow2(ceil_log2(vertex_count.checked_mul(4).ok_or(RouteError::ArithmeticOverflow)?.max(1)))?;
+    let d_exp = next_power_exponent(u128::from(l).checked_pow(4).ok_or(RouteError::ArithmeticOverflow)?)?;
+    let d = checked_pow2(d_exp)?;
+    let slots = usize::try_from(d).map_err(|_| RouteError::ArithmeticOverflow)?;
+    let batches = slots.checked_mul(slots).ok_or(RouteError::ArithmeticOverflow)?;
+    let q = u128::from(l).checked_mul(6).and_then(|x| x.checked_add(4)).ok_or(RouteError::ArithmeticOverflow)?;
+    let g = d.checked_mul(u128::from(l + 1)).and_then(|x| x.checked_mul(8)).and_then(|x| x.checked_add(4)).ok_or(RouteError::ArithmeticOverflow)?;
+    let max_support = vertex_count.checked_add(reps.len().checked_mul(batches).ok_or(RouteError::ArithmeticOverflow)?).ok_or(RouteError::ArithmeticOverflow)?;
+    let ell = ceil_log2(max_support.checked_add(3).ok_or(RouteError::ArithmeticOverflow)?);
+    let a = 2048_u128.checked_mul(u128::from(ell + 1).pow(2)).ok_or(RouteError::ArithmeticOverflow)?;
+    let p1_min = 4_u128.checked_mul(a).and_then(|x| x.checked_mul(g + 1)).and_then(|x| x.checked_mul(q + 1)).ok_or(RouteError::ArithmeticOverflow)?;
+    let p1_exp = next_power_exponent(p1_min)?;
+    let p1 = checked_pow2(p1_exp)?;
+    let common_exp = p1_exp.checked_add(next_power_exponent(a)?).ok_or(RouteError::ArithmeticOverflow)?;
+    let common = CommonFactor { exponent: common_exp };
+
+    // Requests are tested in deterministic band/batch order. Each failing request is
+    // immediately retained, so its support route is available to later tests.
+    let mut bands: Vec<(u128, Vec<usize>)> = Vec::new();
+    let mut assigned = vec![false; reps.len()];
+    let mut forest_weights: Vec<u128> = forest.iter().map(|e| e.weight).collect();
+    forest_weights.sort_unstable();
+    forest_weights.dedup();
+    let mut cursor = 0;
+    while cursor < forest_weights.len() {
+        let anchor = forest_weights[cursor];
+        bands.push((anchor, Vec::new()));
+        let mut next = cursor + 1;
+        let limit = anchor.checked_mul(scale).unwrap_or(u128::MAX);
+        while next < forest_weights.len() && forest_weights[next] < limit { next += 1; }
+        cursor = next;
+    }
+    for i in 0..reps.len() {
+        let band = bands.iter().rposition(|&(lower, _)| lower <= bottleneck[i]).ok_or(RouteError::ArithmeticOverflow)?;
+        if reps[i].weight <= bands[band].0.checked_mul(2).ok_or(RouteError::ArithmeticOverflow)? {
+            assigned[i] = true;
+        } else {
+            bands[band].1.push(i);
+        }
+    }
+    for (anchor, band) in &bands {
+        if band.is_empty() { continue; }
+        let cutoff = anchor / scale;
+        let mut quotient = vec![0; vertex_count];
+        let mut dsu = Dsu::new(vertex_count);
+        for edge in &forest { if edge.weight < cutoff { dsu.union(edge.u, edge.v); } }
+        let mut labels = Vec::new();
+        for v in 0..vertex_count { let root = dsu.find(v); let id = *labels.iter().find(|(r, _)| *r == root).map(|(_, i)| i).unwrap_or(&usize::MAX); let id = if id == usize::MAX { let i = labels.len(); labels.push((root, i)); i } else { id }; quotient[v] = id; }
+        let mut incidences = vec![Vec::<(usize, usize, bool)>::new(); labels.len()];
+        for &i in band {
+            let e = reps[i];
+            let (tail, head) = if e.u < e.v { (e.u, e.v) } else { (e.v, e.u) };
+            incidences[quotient[tail]].push((i, 0, true));
+            incidences[quotient[head]].push((i, 0, false));
+        }
+        let mut clone_slot = vec![(0_usize, 0_usize); reps.len()];
+        for (v, list) in incidences.iter_mut().enumerate() {
+            list.sort_by_key(|x| (x.2, x.0));
+            for (slot, &(request, _, outgoing)) in list.iter().enumerate() {
+                let _ = v;
+                if outgoing { clone_slot[request].0 = slot % slots; } else { clone_slot[request].1 = slot % slots; }
+            }
+        }
+        for batch in 0..batches {
+            let mut pairs = Vec::new(); let mut ids = Vec::new();
+            for &i in band {
+                let e = reps[i];
+                if clone_slot[i].0 * slots + clone_slot[i].1 == batch {
+                    pairs.push((e.u, e.v)); ids.push(i);
+                }
+            }
+            if pairs.is_empty() { continue; }
+            let values = estimate(vertex_count, &support, &pairs)?;
+            for (&i, value) in ids.iter().zip(values) {
+                let threshold = p1.checked_mul(reps[i].weight).ok_or(RouteError::ArithmeticOverflow)?;
+                if value > threshold { support.push(SupportEdge { u: reps[i].u, v: reps[i].v, weight: reps[i].weight, request: i }); }
+                assigned[i] = true;
+            }
+        }
+        let _ = anchor;
+    }
+    // Set-asides and any request in a degenerate band still have a forest route.
+    for i in 0..reps.len() { if !assigned[i] { assigned[i] = true; } }
+
+    // The final table groups requests by one common upper bound. Its minimum request
+    // weight certifies every member, as all equal-table entries share an estimate.
+    let pairs: Vec<_> = reps.iter().map(|e| (e.u, e.v)).collect();
+    let estimates = estimate(vertex_count, &support, &pairs)?;
+    let mut groups = std::collections::BTreeMap::<u128, u128>::new();
+    for (i, &z) in estimates.iter().enumerate() {
+        let min = groups.entry(z).or_insert(reps[i].weight);
+        *min = (*min).min(reps[i].weight);
+    }
+    let mut dictionary: Vec<u128> = groups.values().copied().collect();
+    dictionary.sort_unstable(); dictionary.dedup();
+    let mut estimate_to_index = std::collections::BTreeMap::new();
+    for (&estimate, &weight) in &groups {
+        let index = dictionary.binary_search(&weight).map_err(|_| RouteError::ArithmeticOverflow)?;
+        estimate_to_index.insert(estimate, index);
+    }
+    let rep_indices: Vec<usize> = estimates.iter().map(|z| estimate_to_index[z]).collect();
+    let request_indices = input_to_rep.iter().map(|&i| rep_indices[i]).collect();
+    let support_edges = support.iter().map(|edge| CertifiedSupportEdge {
+        u: edge.u,
+        v: edge.v,
+        weight: edge.weight,
+        request_index: reps[edge.request].input,
+    }).collect();
+    Ok(RouteCertificates { dictionary, request_indices, support_edges, common_factor: common })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_zero_requests_and_bad_vertices() {
+        assert_eq!(certify_routes(2, &[(0, 1, 0)]), Err(RouteError::ZeroRequestWeight { request: 0 }));
+        assert_eq!(certify_routes(2, &[(0, 2, 1)]), Err(RouteError::VertexOutOfRange { vertex: 2, vertex_count: 2 }));
+    }
+
+    #[test]
+    fn rejects_weight_arithmetic_overflow() {
+        let result = certify_routes(2, &[(0, 1, u128::MAX), (0, 1, u128::MAX - 1)]);
+        assert_eq!(result, Err(RouteError::ArithmeticOverflow));
+
+    }
+    #[test]
+    fn certificates_bound_every_request_route() {
+        let requests = [(0, 1, 1), (1, 2, 2), (0, 2, 5), (0, 2, 8), (2, 3, 4)];
+        let certificates = certify_routes(4, &requests).unwrap();
+        let mut support = crate::WeightedGraph::new(4);
+        for edge in &certificates.support_edges {
+            support
+                .add_edge(edge.u, edge.v, u64::try_from(edge.weight).unwrap())
+                .unwrap();
+        }
+        let factor = 1_u128
+            .checked_shl(certificates.common_factor.exponent)
+            .unwrap();
+        for (i, &(u, v, weight)) in requests.iter().enumerate() {
+            let certificate = certificates.dictionary[certificates.request_indices[i]];
+            assert!(certificate <= weight);
+            let distance = support.shortest_paths(u).unwrap().distances[v].unwrap();
+            assert!(distance <= factor * certificate);
+        }
+    }
+}

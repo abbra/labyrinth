@@ -10,6 +10,8 @@
 mod kintali;
 mod kintali_partition;
 mod kintali_quotient;
+#[cfg(test)]
+mod deterministic_routes;
 mod maze;
 mod model;
 mod transformer;
