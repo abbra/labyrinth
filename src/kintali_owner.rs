@@ -486,4 +486,15 @@ mod tests {
             .iter()
             .any(|request| request.original_edge == 2 && request.projected_weight == 7));
     }
+
+    #[test]
+    fn zero_contracted_singleton_has_no_route_requests() {
+        let graph = crate::kintali_preprocess::preprocess(3, &[(0, 1, 0), (1, 2, 0)], 0).unwrap();
+        let owners = build_owner_graph(&graph, 1).unwrap();
+
+        assert!(graph.edges.is_empty());
+        assert!(owners.requests.is_empty());
+        assert!(owners.route_certificates.request_indices.is_empty());
+        assert!(owners.route_certificates.support_edges.is_empty());
+    }
 }
