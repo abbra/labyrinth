@@ -6,6 +6,7 @@ use std::fmt;
 pub(crate) enum OwnerError {
     InvalidBound,
     InvalidTree,
+    DisconnectedGraph,
     ArithmeticOverflow,
 }
 
@@ -14,6 +15,7 @@ impl fmt::Display for OwnerError {
         match self {
             Self::InvalidBound => write!(f, "owner bound must be positive"),
             Self::InvalidTree => write!(f, "input edges must form a spanning tree"),
+            Self::DisconnectedGraph => write!(f, "source graph must be connected"),
             Self::ArithmeticOverflow => write!(f, "owner radius exceeds u128"),
         }
     }
@@ -40,6 +42,73 @@ pub(crate) struct OwnerDecomposition {
     pub(crate) max_edge: Vec<u64>,
     /// Maximum-edge cuts, one for each corridor in the pivot tree.
     pub(crate) corridors: Vec<Corridor>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct OwnerRequest {
+    pub(crate) owner_u: usize,
+    pub(crate) owner_v: usize,
+    pub(crate) original_edge: usize,
+    pub(crate) projected_weight: u128,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct OwnerGraph {
+    pub(crate) tree_edges: Vec<crate::kintali_preprocess::MappedEdge>,
+    pub(crate) decomposition: OwnerDecomposition,
+    pub(crate) requests: Vec<OwnerRequest>,
+}
+
+/// Builds the owner tree and projects every inter-owner physical edge into a request.
+pub(crate) fn build_owner_graph(
+    graph: &crate::kintali_preprocess::SourceGraph,
+    bound: usize,
+) -> Result<OwnerGraph, OwnerError> {
+    let vertex_count = graph
+        .original_to_vertex
+        .iter()
+        .filter(|v| v.is_some())
+        .count();
+    let mut edge_order: Vec<_> = (0..graph.edges.len()).collect();
+    edge_order.sort_by_key(|&i| (graph.edges[i].weight, graph.edges[i].original_edge));
+    let mut dsu = Dsu::new(vertex_count);
+    let mut tree_edges = Vec::with_capacity(vertex_count.saturating_sub(1));
+    for edge_index in edge_order {
+        let edge = graph.edges[edge_index];
+        if dsu.union(edge.u, edge.v) {
+            tree_edges.push(edge);
+        }
+    }
+    if vertex_count > 0 && tree_edges.len() != vertex_count - 1 {
+        return Err(OwnerError::DisconnectedGraph);
+    }
+    let tree: Vec<_> = tree_edges
+        .iter()
+        .map(|edge| (edge.u, edge.v, edge.weight))
+        .collect();
+    let decomposition = decompose(vertex_count, &tree, bound)?;
+    let mut requests = Vec::new();
+    for edge in &graph.edges {
+        let owner_u = decomposition.owner[edge.u];
+        let owner_v = decomposition.owner[edge.v];
+        if owner_u != owner_v {
+            let projected_weight = decomposition.radius[edge.u]
+                .checked_add(u128::from(edge.weight))
+                .and_then(|weight| weight.checked_add(decomposition.radius[edge.v]))
+                .ok_or(OwnerError::ArithmeticOverflow)?;
+            requests.push(OwnerRequest {
+                owner_u,
+                owner_v,
+                original_edge: edge.original_edge,
+                projected_weight,
+            });
+        }
+    }
+    Ok(OwnerGraph {
+        tree_edges,
+        decomposition,
+        requests,
+    })
 }
 
 struct Dsu {
@@ -110,16 +179,14 @@ pub(crate) fn decompose(
     }
 
     let mut parent = vec![usize::MAX; vertex_count];
-    let mut parent_edge = vec![usize::MAX; vertex_count];
     let mut order = Vec::with_capacity(vertex_count);
     parent[0] = 0;
     let mut stack = vec![0];
     while let Some(vertex) = stack.pop() {
         order.push(vertex);
-        for &(next, edge_id) in &adjacency[vertex] {
+        for &(next, _) in &adjacency[vertex] {
             if next != parent[vertex] {
                 parent[next] = vertex;
-                parent_edge[next] = edge_id;
                 stack.push(next);
             }
         }
@@ -259,7 +326,6 @@ pub(crate) fn decompose(
     if owner.contains(&usize::MAX) {
         return Err(OwnerError::InvalidTree);
     }
-    let _ = parent_edge;
     Ok(OwnerDecomposition {
         pivots,
         owner,
@@ -351,5 +417,29 @@ mod tests {
         assert!(result.pivots.contains(&0));
         assert_pivot_removed_components_are_small(13, &edges, &result, 2);
         assert_eq!(result.corridors.len(), result.pivots.len() - 1);
+    }
+
+    #[test]
+    fn projects_interowner_edges_from_the_deterministic_mst() {
+        let graph =
+            crate::kintali_preprocess::preprocess(3, &[(0, 1, 2), (1, 2, 3), (0, 2, 10)], 0)
+                .unwrap();
+        let owners = build_owner_graph(&graph, 1).unwrap();
+        assert_eq!(
+            owners
+                .tree_edges
+                .iter()
+                .map(|edge| edge.original_edge)
+                .collect::<Vec<_>>(),
+            vec![0, 1]
+        );
+        assert!(owners
+            .requests
+            .iter()
+            .any(|request| { request.original_edge == 0 && request.projected_weight == 2 }));
+        assert!(owners
+            .requests
+            .iter()
+            .any(|request| { request.original_edge == 2 && request.projected_weight == 10 }));
     }
 }
