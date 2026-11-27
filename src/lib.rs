@@ -12,6 +12,8 @@ mod kintali_partition;
 mod kintali_quotient;
 #[cfg(test)]
 mod deterministic_routes;
+mod kintali_preprocess;
+
 mod maze;
 mod model;
 mod transformer;

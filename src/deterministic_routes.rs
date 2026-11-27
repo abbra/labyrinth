@@ -106,6 +106,84 @@ fn estimate(
         index.map(|i| estimates.table[i]).ok_or(RouteError::DisconnectedSupport)
     }).collect()
 }
+fn augment_failed(
+    quotient_count: usize,
+    failed: &[(usize, usize, usize)],
+    reps: &[Request],
+    support: &mut Vec<SupportEdge>,
+) {
+    let mut ordered = failed.to_vec();
+    ordered.sort_by_key(|&(request, _, _)| (reps[request].weight, request));
+    let mut start = 0;
+    while start < ordered.len() {
+        let first_weight = reps[ordered[start].0].weight;
+        let octave_end = first_weight.checked_mul(2);
+        let mut end = start + 1;
+        while end < ordered.len()
+            && octave_end.is_none_or(|limit| reps[ordered[end].0].weight < limit)
+        {
+            end += 1;
+        }
+
+        let mut adjacency = vec![Vec::<(usize, usize)>::new(); quotient_count];
+        for &(request, u, v) in &ordered[start..end] {
+            adjacency[u].push((v, request));
+            adjacency[v].push((u, request));
+        }
+        let mut remaining = vec![true; quotient_count];
+        let mut visited = vec![false; quotient_count];
+        let mut parent = vec![(usize::MAX, usize::MAX); quotient_count];
+        for center in 0..quotient_count {
+            if !remaining[center] || adjacency[center].is_empty() {
+                remaining[center] = false;
+                continue;
+            }
+            let mut ball = vec![center];
+            let mut layer = vec![center];
+            let boundary = loop {
+                let mut next = Vec::new();
+                for &u in &layer {
+                    for &(v, request) in &adjacency[u] {
+                        if remaining[v] && !visited[v] {
+                            visited[v] = true;
+                            parent[v] = (u, request);
+                            next.push(v);
+                        }
+                    }
+                }
+                if next.len() <= ball.len() {
+                    break next;
+                }
+                ball.extend_from_slice(&next);
+                layer = next;
+            };
+            for &v in &ball {
+                if v != center {
+                    support.push(SupportEdge {
+                        u: reps[parent[v].1].u,
+                        v: reps[parent[v].1].v,
+                        weight: reps[parent[v].1].weight,
+                        request: parent[v].1,
+                    });
+                }
+            }
+            for v in boundary {
+                support.push(SupportEdge {
+                    u: reps[parent[v].1].u,
+                    v: reps[parent[v].1].v,
+                    weight: reps[parent[v].1].weight,
+                    request: parent[v].1,
+                });
+                visited[v] = false;
+            }
+            for &v in &ball {
+                remaining[v] = false;
+                visited[v] = false;
+            }
+        }
+        start = end;
+    }
+}
 
 /// Builds deterministic route certificates for positive-weight undirected requests.
 ///
@@ -233,13 +311,19 @@ pub(crate) fn certify_routes(
         let mut dsu = Dsu::new(vertex_count);
         for edge in &forest { if edge.weight < cutoff { dsu.union(edge.u, edge.v); } }
         let mut labels = Vec::new();
-        for v in 0..vertex_count { let root = dsu.find(v); let id = *labels.iter().find(|(r, _)| *r == root).map(|(_, i)| i).unwrap_or(&usize::MAX); let id = if id == usize::MAX { let i = labels.len(); labels.push((root, i)); i } else { id }; quotient[v] = id; }
-        let mut incidences = vec![Vec::<(usize, usize, bool)>::new(); labels.len()];
+        let mut root_to_label = vec![usize::MAX; vertex_count];
+        for v in 0..vertex_count {
+            let root = dsu.find(v);
+            if root_to_label[root] == usize::MAX {
+                root_to_label[root] = labels.len();
+                labels.push(root);
+            }
+            quotient[v] = root_to_label[root];
+        }
+        let mut incidences = vec![(Vec::<usize>::new(), Vec::<usize>::new()); labels.len()];
         for &i in band {
-            let e = reps[i];
-            let (tail, head) = if e.u < e.v { (e.u, e.v) } else { (e.v, e.u) };
-            incidences[quotient[tail]].push((i, 0, true));
-            incidences[quotient[head]].push((i, 0, false));
+            incidences[quotient[reps[i].u]].0.push(i);
+            incidences[quotient[reps[i].v]].1.push(i);
         }
         let mut clone_slot = vec![(0_usize, 0_usize); reps.len()];
         for (v, list) in incidences.iter_mut().enumerate() {
@@ -258,14 +342,18 @@ pub(crate) fn certify_routes(
                 }
             }
             if pairs.is_empty() { continue; }
+            let pairs: Vec<_> = ids.iter().map(|&i| (reps[i].u, reps[i].v)).collect();
             let values = estimate(vertex_count, &support, &pairs)?;
+            let mut failed = Vec::new();
             for (&i, value) in ids.iter().zip(values) {
                 let threshold = p1.checked_mul(reps[i].weight).ok_or(RouteError::ArithmeticOverflow)?;
-                if value > threshold { support.push(SupportEdge { u: reps[i].u, v: reps[i].v, weight: reps[i].weight, request: i }); }
+                if value > threshold {
+                    failed.push((i, quotient_endpoints[i].0, quotient_endpoints[i].1));
+                }
                 assigned[i] = true;
             }
+            augment_failed(labels.len(), &failed, &reps, &mut support);
         }
-        let _ = anchor;
     }
     // Set-asides and any request in a degenerate band still have a forest route.
     for i in 0..reps.len() { if !assigned[i] { assigned[i] = true; } }
