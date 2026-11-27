@@ -2,12 +2,15 @@
 
 use std::fmt;
 
+use crate::deterministic_routes::{certify_routes, RouteCertificates, RouteError};
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum OwnerError {
     InvalidBound,
     InvalidTree,
     DisconnectedGraph,
     ArithmeticOverflow,
+    Route(RouteError),
 }
 
 impl fmt::Display for OwnerError {
@@ -17,11 +20,18 @@ impl fmt::Display for OwnerError {
             Self::InvalidTree => write!(f, "input edges must form a spanning tree"),
             Self::DisconnectedGraph => write!(f, "source graph must be connected"),
             Self::ArithmeticOverflow => write!(f, "owner radius exceeds u128"),
+            Self::Route(error) => write!(f, "route certification failed: {error}"),
         }
     }
 }
 
 impl std::error::Error for OwnerError {}
+
+impl From<RouteError> for OwnerError {
+    fn from(error: RouteError) -> Self {
+        Self::Route(error)
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Corridor {
@@ -57,7 +67,9 @@ pub(crate) struct OwnerGraph {
     pub(crate) tree_edges: Vec<crate::kintali_preprocess::MappedEdge>,
     pub(crate) decomposition: OwnerDecomposition,
     pub(crate) requests: Vec<OwnerRequest>,
+    pub(crate) route_certificates: RouteCertificates,
 }
+
 
 /// Builds the owner tree and projects every inter-owner physical edge into a request.
 pub(crate) fn build_owner_graph(
@@ -104,10 +116,16 @@ pub(crate) fn build_owner_graph(
             });
         }
     }
+    let route_requests: Vec<_> = requests
+        .iter()
+        .map(|request| (request.owner_u, request.owner_v, request.projected_weight))
+        .collect();
+    let route_certificates = certify_routes(vertex_count, &route_requests)?;
     Ok(OwnerGraph {
         tree_edges,
         decomposition,
         requests,
+        route_certificates,
     })
 }
 
@@ -441,5 +459,9 @@ mod tests {
             .requests
             .iter()
             .any(|request| { request.original_edge == 2 && request.projected_weight == 10 }));
+        assert_eq!(
+            owners.route_certificates.request_indices.len(),
+            owners.requests.len()
+        );
     }
 }
