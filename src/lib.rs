@@ -13,6 +13,7 @@ mod kintali_quotient;
 #[cfg(test)]
 mod deterministic_routes;
 mod kintali_preprocess;
+mod kintali_recovery;
 
 mod maze;
 mod model;
