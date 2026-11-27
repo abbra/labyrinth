@@ -19,20 +19,21 @@ pub(crate) fn recover_tree(
     graph: &SourceGraph,
     distances: &[Option<u128>],
 ) -> Result<Vec<Option<ParentEdge>>, RecoveryError> {
-    let vertex_count = graph
+    let component_count = graph
         .original_to_vertex
         .iter()
         .filter_map(|vertex| *vertex)
         .max()
         .map_or(0, |vertex| vertex + 1);
-    if distances.len() != vertex_count {
+    if distances.len() != component_count {
         return Err(RecoveryError::DistanceCountMismatch);
     }
     if distances.get(graph.source) != Some(&Some(0)) {
         return Err(RecoveryError::InvalidSourceDistance);
     }
 
-    let mut parents = vec![None; distances.len()];
+    let mut component_parents = vec![None; component_count];
+    let mut roots = vec![graph.original_source; component_count];
     for edge in &graph.edges {
         let (Some(&Some(u_distance)), Some(&Some(v_distance))) =
             (distances.get(edge.u), distances.get(edge.v))
@@ -41,31 +42,63 @@ pub(crate) fn recover_tree(
         };
         if u_distance.checked_add(u128::from(edge.weight)) == Some(v_distance) {
             let parent = ParentEdge {
-                parent: edge.u,
+                parent: edge.original_u,
                 original_edge: edge.original_edge,
             };
-            if parents[edge.v]
+            if component_parents[edge.v]
                 .is_none_or(|old: ParentEdge| parent.original_edge < old.original_edge)
             {
-                parents[edge.v] = Some(parent);
+                component_parents[edge.v] = Some(parent);
+                roots[edge.v] = edge.original_v;
             }
         }
         if v_distance.checked_add(u128::from(edge.weight)) == Some(u_distance) {
             let parent = ParentEdge {
-                parent: edge.v,
+                parent: edge.original_v,
                 original_edge: edge.original_edge,
             };
-            if parents[edge.u]
+            if component_parents[edge.u]
                 .is_none_or(|old: ParentEdge| parent.original_edge < old.original_edge)
             {
-                parents[edge.u] = Some(parent);
+                component_parents[edge.u] = Some(parent);
+                roots[edge.u] = edge.original_u;
             }
         }
     }
-
     for (vertex, distance) in distances.iter().enumerate() {
-        if distance.is_some() && vertex != graph.source && parents[vertex].is_none() {
+        if distance.is_some() && vertex != graph.source && component_parents[vertex].is_none() {
             return Err(RecoveryError::MissingTightPredecessor { vertex });
+        }
+    }
+
+    let mut parents = vec![None; graph.original_to_vertex.len()];
+    let mut zero_adjacency = vec![Vec::new(); parents.len()];
+    for &(u, v, edge_id) in &graph.zero_edges {
+        zero_adjacency[u].push((v, edge_id));
+        zero_adjacency[v].push((u, edge_id));
+    }
+    for component in 0..component_count {
+        if distances[component].is_none() {
+            continue;
+        }
+        let root = roots[component];
+        if component != graph.source {
+            parents[root] = component_parents[component];
+        }
+        let mut stack = vec![root];
+        while let Some(parent) = stack.pop() {
+            for &(child, edge_id) in &zero_adjacency[parent] {
+                if graph.zero_component[child] == graph.zero_component[parent]
+                    && parents[child].is_none()
+                    && child != graph.original_source
+                {
+                    parents[child] = Some(ParentEdge {
+                        parent,
+                        original_edge: edge_id,
+                    });
+                    stack.push(child);
+                }
+            }
         }
     }
     Ok(parents)
@@ -104,6 +137,35 @@ mod tests {
                 original_edge: 3
             })
         );
+    }
+
+    #[test]
+    fn restores_zero_contracted_components_as_original_edge_trees() {
+        let input = [(0, 1, 0), (1, 2, 0), (2, 3, 5), (3, 4, 0)];
+        let graph = crate::kintali_preprocess::preprocess(5, &input, 1).unwrap();
+        let component_count = graph
+            .original_to_vertex
+            .iter()
+            .filter_map(|vertex| *vertex)
+            .max()
+            .unwrap()
+            + 1;
+        let mut distances = vec![None; component_count];
+        for vertex in graph.original_to_vertex.iter().flatten() {
+            distances[*vertex] = Some(if *vertex == graph.source { 0 } else { 5 });
+        }
+
+        let parents = recover_tree(&graph, &distances).unwrap();
+        assert_eq!(parents[1], None);
+        for vertex in [0, 2, 3, 4] {
+            let parent = parents[vertex].expect("reachable vertex has a tree parent");
+            let &(u, v, weight) = &input[parent.original_edge];
+            assert!(u == vertex && v == parent.parent || v == vertex && u == parent.parent);
+            let child_distance = distances[graph.original_to_vertex[vertex].unwrap()].unwrap();
+            let parent_distance =
+                distances[graph.original_to_vertex[parent.parent].unwrap()].unwrap();
+            assert_eq!(parent_distance + u128::from(weight), child_distance);
+        }
     }
 
     #[test]

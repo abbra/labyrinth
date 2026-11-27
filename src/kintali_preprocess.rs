@@ -31,6 +31,8 @@ pub(crate) struct MappedEdge {
     pub(crate) v: usize,
     pub(crate) weight: u64,
     pub(crate) original_edge: usize,
+    pub(crate) original_u: usize,
+    pub(crate) original_v: usize,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -40,6 +42,9 @@ pub(crate) struct SourceGraph {
     /// Local source-graph vertex ID, or `None` outside the source component.
     pub(crate) original_to_vertex: Vec<Option<usize>>,
     pub(crate) source: usize,
+    pub(crate) original_source: usize,
+    /// Original endpoints and edge ID for zero-weight edges in the source component.
+    pub(crate) zero_edges: Vec<(usize, usize, usize)>,
     pub(crate) edges: Vec<MappedEdge>,
 }
 
@@ -82,6 +87,7 @@ pub(crate) fn preprocess(
     edges: &[(usize, usize, u64)],
     source: usize,
 ) -> Result<SourceGraph, PreprocessError> {
+    let original_source = source;
     if source >= vertex_count {
         return Err(PreprocessError::SourceOutOfRange {
             source,
@@ -160,26 +166,41 @@ pub(crate) fn preprocess(
     let source = component_to_vertex[source_component]
         .expect("source component is marked reachable before remapping");
     let mut mapped_edges = Vec::new();
-    for (original_edge, &(u, v, weight)) in edges.iter().enumerate() {
+    for (original_edge, &(u_original, v_original, weight)) in edges.iter().enumerate() {
         if weight == 0 {
             continue;
         }
-        if let (Some(u), Some(v)) = (original_to_vertex[u], original_to_vertex[v]) {
+        if let (Some(u), Some(v)) = (
+            original_to_vertex[u_original],
+            original_to_vertex[v_original],
+        ) {
             if u != v {
                 mapped_edges.push(MappedEdge {
                     u,
                     v,
                     weight,
                     original_edge,
+                    original_u: u_original,
+                    original_v: v_original,
                 });
             }
         }
     }
 
+    let zero_edges = edges
+        .iter()
+        .enumerate()
+        .filter_map(|(edge_id, &(u, v, weight))| {
+            (weight == 0 && reachable[zero_component[u]]).then_some((u, v, edge_id))
+        })
+        .collect();
+
     Ok(SourceGraph {
         zero_component,
         original_to_vertex,
         source,
+        original_source,
+        zero_edges,
         edges: mapped_edges,
     })
 }
@@ -214,13 +235,17 @@ mod tests {
                     u: 0,
                     v: 1,
                     weight: 3,
-                    original_edge: 1
+                    original_edge: 1,
+                    original_u: 1,
+                    original_v: 2,
                 },
                 MappedEdge {
                     u: 1,
                     v: 2,
                     weight: 5,
-                    original_edge: 3
+                    original_edge: 3,
+                    original_u: 3,
+                    original_v: 4,
                 },
             ]
         );
