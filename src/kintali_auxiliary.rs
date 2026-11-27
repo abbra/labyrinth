@@ -10,8 +10,11 @@ pub(crate) enum AuxiliaryError {
     ArithmeticOverflow,
     DisconnectedAuxiliaryGraph,
     MissingRouteCertificate { original_edge: usize },
-}
+    InvalidCoordinateCount { expected: usize, actual: usize },
+    MissingOriginalEdge { original_edge: usize },
+    InvalidAuxiliaryWeight { original_edge: usize },
 
+}
 impl fmt::Display for AuxiliaryError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -20,10 +23,19 @@ impl fmt::Display for AuxiliaryError {
             Self::MissingRouteCertificate { original_edge } => {
                 write!(f, "missing route certificate for edge {original_edge}")
             }
-        }
+            Self::InvalidCoordinateCount { expected, actual } => {
+                write!(f, "expected {expected} owner coordinates, got {actual}")
+            }
+            Self::MissingOriginalEdge { original_edge } => {
+                write!(f, "missing source edge {original_edge} for radial edge")
+            }
+            Self::InvalidAuxiliaryWeight { original_edge } => {
+                write!(f, "invalid auxiliary weight for source edge {original_edge}")
+            }
     }
 }
 
+}
 impl std::error::Error for AuxiliaryError {}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -409,6 +421,45 @@ pub(crate) fn build(
         radial_edges,
         tree_edges,
     })
+
+}
+/// Removes radial edges strictly dominated by the route through their endpoints' pivots.
+pub(crate) fn retain_nondominated_radial_edges(
+    graph: &SourceGraph,
+    auxiliary: &AuxiliaryGraph,
+    owner_coordinate: &[u128],
+) -> Result<Vec<AuxiliaryEdge>, AuxiliaryError> {
+    if owner_coordinate.len() != auxiliary.vertex_count {
+        return Err(AuxiliaryError::InvalidCoordinateCount {
+            expected: auxiliary.vertex_count,
+            actual: owner_coordinate.len(),
+        });
+    }
+    let max_edge = graph.edges.iter().map(|edge| edge.original_edge).max();
+    let mut physical_weight = vec![None; max_edge.map_or(0, |id| id + 1)];
+    for edge in &graph.edges {
+        physical_weight[edge.original_edge] = Some(u128::from(edge.weight));
+    }
+    let mut retained = Vec::with_capacity(auxiliary.radial_edges.len());
+    for edge in &auxiliary.radial_edges {
+        let original_edge = edge.original_edge.unwrap_or(usize::MAX);
+        let physical = physical_weight
+            .get(original_edge)
+            .and_then(|weight| *weight)
+            .ok_or(AuxiliaryError::MissingOriginalEdge { original_edge })?;
+        let detour = edge
+            .weight
+            .checked_sub(physical)
+            .ok_or(AuxiliaryError::InvalidAuxiliaryWeight { original_edge })?;
+        let via_pivots = owner_coordinate[edge.u]
+            .checked_add(owner_coordinate[edge.v])
+            .and_then(|sum| sum.checked_add(detour))
+            .ok_or(AuxiliaryError::ArithmeticOverflow)?;
+        if physical <= via_pivots {
+            retained.push(*edge);
+        }
+    }
+    Ok(retained)
 }
 
 #[cfg(test)]
@@ -555,5 +606,48 @@ mod tests {
         assert_ne!(atoms[2], atoms[3]);
     }
 
+    #[test]
+    fn removes_radial_edges_dominated_by_endpoint_pivot_route() {
+        let graph = crate::kintali_preprocess::preprocess(
+            3,
+            &[(0, 1, 10), (0, 2, 10), (1, 2, 21)],
+            0,
+        )
+        .unwrap();
+        let auxiliary = AuxiliaryGraph {
+            vertex_count: 3,
+            vertex_map: vec![0, 1, 2],
+            radial_edges: vec![
+                AuxiliaryEdge {
+                    u: 0,
+                    v: 1,
+                    weight: 10,
+                    original_edge: Some(0),
+                },
+                AuxiliaryEdge {
+                    u: 0,
+                    v: 2,
+                    weight: 10,
+                    original_edge: Some(1),
+                },
+                AuxiliaryEdge {
+                    u: 1,
+                    v: 2,
+                    weight: 21,
+                    original_edge: Some(2),
+                },
+            ],
+            tree_edges: Vec::new(),
+        };
+        let retained =
+            retain_nondominated_radial_edges(&graph, &auxiliary, &[0, 10, 10]).unwrap();
+        assert_eq!(
+            retained
+                .iter()
+                .filter_map(|edge| edge.original_edge)
+                .collect::<Vec<_>>(),
+            vec![0, 1]
+        );
+    }
 }
 
