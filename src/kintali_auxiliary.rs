@@ -34,6 +34,60 @@ pub(crate) struct AuxiliaryEdge {
     pub(crate) original_edge: Option<usize>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Dyadic {
+    pub(crate) origin: u128,
+    pub(crate) exponent: i16,
+}
+
+fn compare_dyadic_to_integer(value: Dyadic, integer: u128) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    if value.exponent >= 0 {
+        let shift = value.exponent as u32;
+        if shift >= 128 || value.origin > (u128::MAX >> shift) {
+            Ordering::Greater
+        } else {
+            (value.origin << shift).cmp(&integer)
+        }
+    } else {
+        let shift = (-value.exponent) as u32;
+        if shift >= 128 || integer > (u128::MAX >> shift) {
+            Ordering::Less
+        } else {
+            value.origin.cmp(&(integer << shift))
+        }
+    }
+}
+
+fn compare_dyadic(left: Dyadic, right: Dyadic) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    if left.exponent >= right.exponent {
+        let shift = (left.exponent - right.exponent) as u32;
+        if shift >= 128 || left.origin > (u128::MAX >> shift) {
+            Ordering::Greater
+        } else {
+            (left.origin << shift).cmp(&right.origin)
+        }
+    } else {
+        compare_dyadic(right, left).reverse()
+    }
+}
+
+fn grid_floor_exponent(origin: u128, value: u128) -> i16 {
+    let mut exponent = 0;
+    while compare_dyadic_to_integer(
+        Dyadic {
+            origin,
+            exponent: exponent + 1,
+        },
+        value,
+    ) != std::cmp::Ordering::Greater
+    {
+        exponent += 1;
+    }
+    exponent
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct AuxiliaryGraph {
     /// All pivots are represented by vertex zero.
@@ -52,6 +106,9 @@ pub(crate) struct OwnerTreeProfile {
     pub(crate) distance: Vec<u128>,
     pub(crate) tree_piece: Vec<usize>,
     pub(crate) graph_piece: Vec<usize>,
+    pub(crate) width: Vec<Dyadic>,
+    pub(crate) upper_marker: Vec<Dyadic>,
+    pub(crate) atom: Vec<usize>,
 }
 
 impl AuxiliaryGraph {
@@ -64,6 +121,9 @@ impl AuxiliaryGraph {
                 distance: Vec::new(),
                 tree_piece: Vec::new(),
                 graph_piece: Vec::new(),
+                width: Vec::new(),
+                upper_marker: Vec::new(),
+                atom: Vec::new(),
             });
         }
         let mut adjacency = vec![Vec::new(); self.vertex_count];
@@ -104,12 +164,38 @@ impl AuxiliaryGraph {
             &bottleneck,
             &distance,
         );
+        let mut origins = vec![0; self.vertex_count];
+        for vertex in 1..self.vertex_count {
+            let piece = graph_piece[vertex];
+            let radius = bottleneck[vertex];
+            if origins[piece] == 0 || radius < origins[piece] {
+                origins[piece] = radius;
+            }
+        }
+        let mut width = vec![Dyadic { origin: 0, exponent: 0 }; self.vertex_count];
+        let mut upper_marker = width.clone();
+        for vertex in 1..self.vertex_count {
+            let origin = origins[graph_piece[vertex]];
+            let floor = grid_floor_exponent(origin, bottleneck[vertex]);
+            width[vertex] = Dyadic {
+                origin,
+                exponent: floor - 5,
+            };
+            upper_marker[vertex] = Dyadic {
+                origin,
+                exponent: grid_floor_exponent(origin, distance[vertex]) + 1,
+            };
+        }
+        let atom = auxiliary_atoms(self.vertex_count, &self.radial_edges, &width);
         Ok(OwnerTreeProfile {
             parent,
             bottleneck,
             distance,
             tree_piece,
             graph_piece,
+            width,
+            upper_marker,
+            atom,
         })
 }
     }
@@ -185,6 +271,48 @@ fn overlapping_pieces(
         component[vertex] = labels[root];
     }
     component
+}
+
+fn auxiliary_atoms(
+    vertex_count: usize,
+    edges: &[AuxiliaryEdge],
+    width: &[Dyadic],
+) -> Vec<usize> {
+    let mut dsu = Dsu::new(vertex_count);
+    for edge in edges {
+        if edge.u == 0 || edge.v == 0 {
+            continue;
+        }
+        let larger = if compare_dyadic(width[edge.u], width[edge.v]).is_lt() {
+            width[edge.v]
+        } else {
+            width[edge.u]
+        };
+        if compare_dyadic_to_integer(
+            Dyadic {
+                exponent: larger.exponent + 1,
+                ..larger
+            },
+            edge.weight,
+        )
+        .is_gt()
+        {
+            dsu.union(edge.u, edge.v);
+        }
+    }
+
+    let mut atom = vec![0; vertex_count];
+    let mut labels = vec![usize::MAX; vertex_count];
+    let mut next_label = 1;
+    for vertex in 1..vertex_count {
+        let root = dsu.find(vertex);
+        if labels[root] == usize::MAX {
+            labels[root] = next_label;
+            next_label += 1;
+        }
+        atom[vertex] = labels[root];
+    }
+    atom
 }
 
 /// Identifies owner pivots, classifies radial edges, and builds the auxiliary MST.
@@ -314,6 +442,34 @@ mod tests {
             .iter()
             .zip(&profile.distance)
             .all(|(bottleneck, distance)| bottleneck <= distance));
+        for vertex in 1..auxiliary.vertex_count {
+            let width = profile.width[vertex];
+            assert!(width.origin > 0);
+            assert!(!compare_dyadic_to_integer(
+                Dyadic {
+                    exponent: width.exponent + 5,
+                    ..width
+                },
+                profile.bottleneck[vertex],
+            )
+            .is_gt());
+            assert!(compare_dyadic_to_integer(
+                Dyadic {
+                    exponent: width.exponent + 6,
+                    ..width
+                },
+                profile.bottleneck[vertex],
+            )
+            .is_gt());
+            assert!(compare_dyadic(
+                profile.upper_marker[vertex],
+                Dyadic {
+                    origin: width.origin,
+                    exponent: grid_floor_exponent(width.origin, profile.distance[vertex]) + 1,
+                },
+            )
+            .is_eq());
+        }
     }
 
     #[test]
@@ -347,5 +503,57 @@ mod tests {
         let beyond_limit = overlapping_pieces(3, &[edge], &[0, 1, 17], &[0, 1, 17]);
         assert_ne!(beyond_limit[1], beyond_limit[2]);
     }
+    #[test]
+    fn dyadic_widths_and_atoms_follow_strict_thresholds() {
+        let origin = 5;
+        let radius = 159;
+        let floor = grid_floor_exponent(origin, radius);
+        let width = Dyadic {
+            origin,
+            exponent: floor - 5,
+        };
+        assert!(!compare_dyadic_to_integer(
+            Dyadic {
+                exponent: width.exponent + 5,
+                ..width
+            },
+            radius,
+        )
+        .is_gt());
+        assert!(compare_dyadic_to_integer(
+            Dyadic {
+                exponent: width.exponent + 6,
+                ..width
+            },
+            radius,
+        )
+        .is_gt());
+
+        let unit = Dyadic {
+            origin: 1,
+            exponent: 0,
+        };
+        let atoms = auxiliary_atoms(
+            4,
+            &[
+                AuxiliaryEdge {
+                    u: 1,
+                    v: 2,
+                    weight: 1,
+                    original_edge: None,
+                },
+                AuxiliaryEdge {
+                    u: 2,
+                    v: 3,
+                    weight: 2,
+                    original_edge: None,
+                },
+            ],
+            &[Dyadic { origin: 0, exponent: 0 }, unit, unit, unit],
+        );
+        assert_eq!(atoms[1], atoms[2]);
+        assert_ne!(atoms[2], atoms[3]);
+    }
+
 }
 
