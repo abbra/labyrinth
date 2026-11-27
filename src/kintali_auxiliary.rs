@@ -157,17 +157,6 @@ pub(crate) fn build(
 
 
     let mut candidates = radial_edges.clone();
-    for vertex in 0..vertex_count {
-        let owner = owners.decomposition.owner[vertex];
-        if vertex != owner {
-            candidates.push(AuxiliaryEdge {
-                u: 0,
-                v: vertex_map[vertex],
-                weight: owners.decomposition.radius[vertex],
-                original_edge: None,
-            });
-        }
-    }
     candidates.sort_by_key(|edge| (edge.weight, edge.original_edge, edge.u, edge.v));
     let mut dsu = Dsu::new(next_id);
     let mut tree_edges = Vec::with_capacity(next_id.saturating_sub(1));

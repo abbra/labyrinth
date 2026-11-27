@@ -94,6 +94,14 @@ fn next_power_exponent(value: u128) -> Result<u32, RouteError> {
 fn checked_pow2(exponent: u32) -> Result<u128, RouteError> {
     1_u128.checked_shl(exponent).ok_or(RouteError::ArithmeticOverflow)
 }
+fn is_set_aside(weight: u128, anchor: u128, scale: u128) -> Result<bool, RouteError> {
+    let limit = anchor
+        .checked_mul(scale)
+        .and_then(|limit| limit.checked_mul(scale))
+        .ok_or(RouteError::ArithmeticOverflow)?;
+    Ok(weight >= limit)
+}
+
 
 fn estimate(
     vertex_count: usize,
@@ -299,12 +307,22 @@ pub(crate) fn certify_routes(
     for i in 0..reps.len() {
         let band = bands.iter().rposition(|&(lower, _)| lower <= bottleneck[i]).ok_or(RouteError::ArithmeticOverflow)?;
         if reps[i].weight <= bands[band].0.checked_mul(2).ok_or(RouteError::ArithmeticOverflow)? {
+        if is_set_aside(reps[i].weight, bands[band].0, scale)? {
             assigned[i] = true;
         } else {
             bands[band].1.push(i);
         }
     }
-    for (anchor, band) in &bands {
+    let mut contracted = Dsu::new(vertex_count);
+    let mut forest_cursor = 0;
+    let mut root_to_label = vec![(usize::MAX, usize::MAX); vertex_count];
+    let mut clone_slot = vec![(0_usize, 0_usize); reps.len()];
+    let mut quotient_endpoints = vec![(0_usize, 0_usize); reps.len()];
+    let mut batch_requests = (0..batches)
+        .map(|_| Vec::<usize>::new())
+        .collect::<Vec<_>>();
+    let mut touched_batches = Vec::new();
+    for (band_id, (anchor, band)) in bands.iter().enumerate() {
         if band.is_empty() { continue; }
         let cutoff = anchor / scale;
         let mut quotient = vec![0; vertex_count];
@@ -318,12 +336,12 @@ pub(crate) fn certify_routes(
                 root_to_label[root] = labels.len();
                 labels.push(root);
             }
-            quotient[v] = root_to_label[root];
+            quotient_endpoints[i] = (component[0], component[1]);
         }
         let mut incidences = vec![(Vec::<usize>::new(), Vec::<usize>::new()); labels.len()];
         for &i in band {
-            incidences[quotient[reps[i].u]].0.push(i);
-            incidences[quotient[reps[i].v]].1.push(i);
+            incidences[quotient_endpoints[i].0].0.push(i);
+            incidences[quotient_endpoints[i].1].1.push(i);
         }
         let mut clone_slot = vec![(0_usize, 0_usize); reps.len()];
         for (v, list) in incidences.iter_mut().enumerate() {
@@ -353,6 +371,7 @@ pub(crate) fn certify_routes(
                 assigned[i] = true;
             }
             augment_failed(labels.len(), &failed, &reps, &mut support);
+            batch_requests[batch].clear();
         }
     }
     // Set-asides and any request in a degenerate band still have a forest route.
