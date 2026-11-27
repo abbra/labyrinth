@@ -47,6 +47,7 @@ pub(crate) struct AuxiliaryGraph {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct OwnerTreeProfile {
+    pub(crate) parent: Vec<usize>,
     pub(crate) bottleneck: Vec<u128>,
     pub(crate) distance: Vec<u128>,
 }
@@ -56,6 +57,7 @@ impl AuxiliaryGraph {
     pub(crate) fn tree_profile(&self) -> Result<OwnerTreeProfile, AuxiliaryError> {
         if self.vertex_count == 0 {
             return Ok(OwnerTreeProfile {
+                parent: Vec::new(),
                 bottleneck: Vec::new(),
                 distance: Vec::new(),
             });
@@ -87,6 +89,7 @@ impl AuxiliaryGraph {
             return Err(AuxiliaryError::DisconnectedAuxiliaryGraph);
         }
         Ok(OwnerTreeProfile {
+            parent,
             bottleneck,
             distance,
         })
@@ -247,6 +250,7 @@ mod tests {
             .any(|edge| edge.original_edge == Some(0) && edge.weight == 2));
         assert_eq!(auxiliary.tree_edges.len(), auxiliary.vertex_count - 1);
         let profile = auxiliary.tree_profile().unwrap();
+        assert_eq!(profile.parent[0], 0);
         assert_eq!(profile.distance[0], 0);
         assert_eq!(profile.bottleneck[0], 0);
         assert!(profile
