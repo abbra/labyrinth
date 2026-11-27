@@ -88,7 +88,7 @@ impl Dsu {
     }
 }
 
-struct MergeLca {
+pub(super) struct MergeLca {
     first: Vec<usize>,
     euler: Vec<usize>,
     depth: Vec<usize>,
@@ -96,7 +96,7 @@ struct MergeLca {
     sparse: Vec<Vec<usize>>,
 }
 impl MergeLca {
-    fn new(children: &[Vec<usize>], roots: &[usize], leaves: usize) -> Self {
+    pub(super) fn new(children: &[Vec<usize>], roots: &[usize], leaves: usize) -> Self {
         let mut this = Self {
             first: vec![usize::MAX; children.len()],
             euler: Vec::new(),
@@ -116,6 +116,10 @@ impl MergeLca {
                     this.depth.push(level);
                 }
                 if next < children[node].len() {
+                    if next != 0 {
+                        this.euler.push(node);
+                        this.depth.push(level);
+                    }
                     stack.push((node, level, next + 1));
                     stack.push((children[node][next], level + 1, 0));
                 } else if next != 0 {
@@ -147,7 +151,7 @@ impl MergeLca {
         let _ = leaves;
         this
     }
-    fn lca(&self, a: usize, b: usize) -> usize {
+    pub(super) fn lca(&self, a: usize, b: usize) -> usize {
         let (left, right) = if self.first[a] <= self.first[b] {
             (self.first[a], self.first[b])
         } else {
@@ -332,6 +336,22 @@ pub(crate) fn build_quotients(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn merge_lca_returns_the_first_shared_merge() {
+        let children = vec![
+            vec![],
+            vec![],
+            vec![],
+            vec![],
+            vec![0, 1],
+            vec![4, 2],
+            vec![5, 3],
+        ];
+        let lca = MergeLca::new(&children, &[6], 4);
+        assert_eq!(lca.lca(0, 1), 4);
+        assert_eq!(lca.lca(0, 2), 5);
+        assert_eq!(lca.lca(2, 3), 6);
+    }
     fn distances(n: usize, edges: &[(usize, usize, u128)], source: usize) -> Vec<u128> {
         let mut d = vec![u128::MAX; n];
         d[source] = 0;

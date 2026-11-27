@@ -147,27 +147,43 @@ pub(crate) fn certify_routes(
     let mut forest_dsu = Dsu::new(vertex_count);
     let mut forest = Vec::new();
     let mut support = Vec::new();
+    let tree_capacity = vertex_count
+        .checked_mul(2)
+        .ok_or(RouteError::ArithmeticOverflow)?;
+    let mut children = vec![Vec::new(); tree_capacity];
+    let mut merge_weight = vec![0_u128; tree_capacity];
+    let mut label: Vec<usize> = (0..vertex_count).collect();
+    let mut merge_count = vertex_count;
     for &i in &by_weight {
         let e = reps[i];
-        if forest_dsu.union(e.u, e.v) {
+        let ru = forest_dsu.find(e.u);
+        let rv = forest_dsu.find(e.v);
+        if ru != rv {
+            children[merge_count].extend([label[ru], label[rv]]);
+            merge_weight[merge_count] = e.weight;
+            let merged = merge_count;
+            merge_count += 1;
+            forest_dsu.union(ru, rv);
+            label[forest_dsu.find(ru)] = merged;
             forest.push(SupportEdge { u: e.u, v: e.v, weight: e.weight, request: i });
             support.push(*forest.last().expect("forest edge was just pushed"));
         }
     }
-    let mut tree = vec![Vec::<(usize, u128)>::new(); vertex_count];
-    for edge in &forest { tree[edge.u].push((edge.v, edge.weight)); tree[edge.v].push((edge.u, edge.weight)); }
-    let mut bottleneck = vec![0_u128; reps.len()];
-    for (i, edge) in reps.iter().enumerate() {
-        let mut seen = vec![false; vertex_count];
-        let mut stack = vec![(edge.u, 0_u128)];
-        seen[edge.u] = true;
-        while let Some((v, high)) = stack.pop() {
-            if v == edge.v { bottleneck[i] = high; break; }
-            for &(to, weight) in &tree[v] {
-                if !seen[to] { seen[to] = true; stack.push((to, high.max(weight))); }
-            }
+    children.truncate(merge_count);
+    merge_weight.truncate(merge_count);
+    let mut roots = Vec::new();
+    for vertex in 0..vertex_count {
+        let root = forest_dsu.find(vertex);
+        if label[root] != usize::MAX {
+            roots.push(label[root]);
+            label[root] = usize::MAX;
         }
     }
+    let lca = crate::kintali_quotient::MergeLca::new(&children, &roots, vertex_count);
+    let bottleneck: Vec<u128> = reps
+        .iter()
+        .map(|edge| merge_weight[lca.lca(edge.u, edge.v)])
+        .collect();
 
     let l = ceil_log2(vertex_count.checked_add(2).ok_or(RouteError::ArithmeticOverflow)?).max(1);
     let scale = checked_pow2(ceil_log2(vertex_count.checked_mul(4).ok_or(RouteError::ArithmeticOverflow)?.max(1)))?;
