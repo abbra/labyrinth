@@ -248,7 +248,6 @@ pub(crate) fn build_quotients(
     }
     let mut bands = Vec::with_capacity(anchors.len());
     let mut forest_cursor = 0;
-    let mut edge_cursor = 0;
     let mut projections = vec![PairProjection::Disconnected; pairs.len()];
     let mut by_band = vec![Vec::<(usize, usize, usize)>::new(); anchors.len()];
     let mut connected = Dsu::new(vertex_count);
@@ -279,7 +278,7 @@ pub(crate) fn build_quotients(
             .checked_mul(lower_scale)
             .ok_or(QuotientError::ArithmeticOverflow)?;
         let low = sorted.partition_point(|e| e.weight < cutoff);
-        edge_cursor = edge_cursor.max(low);
+        let mut edge_cursor = low;
         let mut local = vec![usize::MAX; vertex_count];
         let mut component_roots = Vec::new();
         let mut output_edges = Vec::new();
