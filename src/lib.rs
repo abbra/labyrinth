@@ -10,10 +10,12 @@
 mod maze;
 mod model;
 mod transformer;
+mod weighted;
 
 pub use maze::{Cell, MAX_DEGREE, Maze, MazeError};
 pub use model::{Model, Trace};
 pub use transformer::{Transformer, WallSkippingTransformer};
+pub use weighted::{EdgeId, WeightedGraph, WeightedGraphError, WeightedPaths};
 
 /// Finds shortest-path legs using the maze's neighbour order to break ties.
 pub trait Solver {

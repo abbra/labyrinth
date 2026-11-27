@@ -12,6 +12,7 @@ references:
   weiss21: "G. Weiss, Y. Goldberg and E. Yahav. Thinking like transformers. In *Proc. ICML*, 2021."
   buck15: "J. Buck. *Mazes for Programmers*. Pragmatic Bookshelf, 2015."
   gh26: "I. Gholami and M. Hajiaghayi. Linear Single-Source Shortest Path, Almost. arXiv:2611.34911v1, 2026."
+  kintali26: "S. Kintali. Deterministic O(m + n log log log n) Single-Source Shortest Paths. Preprint, November 26, 2026. https://shivakintali.github.io/papers/SSSP.pdf."
 ---
 
 ## One routing rule
@@ -140,6 +141,8 @@ Table: Full shortest-path tree, µs. Scan and Heap use the original graph. Off a
 
 Both weighted experiments used the same 12 graphs (three seeds per size), on CPU 2 with GCC 16.2.1 at `-O3`. Each entry is the median of three graph-specific medians, each over nine source queries with rotated method order and calibrated batches. All 81 above-threshold trials accepted the first draw; the median fraction of edges removed at each size was 49.5–49.9%. At 65 vertices both naming modes take the same terminal branch, so their timing difference is not a sampling effect. Full-source distances matched Floyd–Warshall, and each predecessor edge realized its reported distance.
 
+**Can pivot certification be deterministic?** Kintali [@kintali26] derandomizes the pivot-route certification step in Gholami and Hajiaghayi, replacing sampled requests and randomized distance estimation with deterministic batches and a sparse support graph. The result is exact single-source distances and a shortest-path tree for undirected graphs with nonnegative real weights, in worst-case *O(m + n(1 + log log log(n + 16)))* time in the comparison–addition model. It is a theoretical improvement to the same general SSSP framework, not a benchmarked solver here: our dense-graph experiment measures the earlier randomized certificate implementation followed by Dijkstra, and does not implement Kintali’s deterministic router or full algorithm.
+
 **What if we need only one route?** The fixed-weight transformer and production `Model` accept neither these degrees nor these edge weights. We transferred the classical model's *routing rule*, not its BFS implementation: run Dijkstra from the goal until it settles the start, then take the first neighbour in slot order satisfying d(x) = w(x,y) + d(y). Positive weights ensure that every such neighbour already has its final distance and that the walk terminates. This avoids constructing the full tree. Forward heap Dijkstra instead stops at the goal and reconstructs its parent chain; it need not select the same tied route.
 
 Table: Single-goal time in µs, including path construction. Forward uses a heap; Heap and Scan implement the weighted model on the original graph. Build includes naming, filtering and the model's heap search; Reuse excludes preprocessing. {#tab:weightedroute}
@@ -158,3 +161,4 @@ All methods answered the same 108 source–goal queries, with at least 5 ms per 
 The transformer demonstrates exact search with hand-set weights, not learning or generalization from training data. It assumes local graph connectivity, bounded degree and a supplied slot order. All experiments use one CPU. The six-method maze sweep uses one backtracker seed and one calibrated sample per method and board; the seven-method comparison uses the same seed. The lowered-cutoff and dense weighted experiments vary seeds. Small timing differences do not establish a reliable ranking. Backtrackers are trees, so their single-goal timings do not measure the cost of resolving competing shortest prefixes in cyclic mazes. The weighted prototype tests single-goal routes on one synthetic weight distribution, not numerical transformer layers. Neither these measurements nor the fixed parameter count establishes a performance bound on other hardware.
 
 The useful distinction is between the information a path needs and the work an implementation performs to obtain it. Attention and a threshold block suffice to propagate distance one edge at a time and leave a readable route. When those numerical layers are the object of study, vectorizing across cells makes them cheaper without changing the computation. When the route is the object of study, a frontier carries the same new information without touching every token, and sometimes geometry supplies the answer without a frontier at all.
+
