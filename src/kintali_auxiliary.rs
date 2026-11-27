@@ -41,8 +41,56 @@ pub(crate) struct AuxiliaryGraph {
     /// Auxiliary IDs for source-graph vertices; all pivots map to zero.
     pub(crate) vertex_map: Vec<usize>,
     pub(crate) radial_edges: Vec<AuxiliaryEdge>,
-    /// Minimum spanning tree of radial edges and owner spokes.
+    /// MST of radial edges, including the retained owner-forest edges.
     pub(crate) tree_edges: Vec<AuxiliaryEdge>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct OwnerTreeProfile {
+    pub(crate) bottleneck: Vec<u128>,
+    pub(crate) distance: Vec<u128>,
+}
+
+impl AuxiliaryGraph {
+    /// Computes root bottlenecks and path lengths in the auxiliary MST.
+    pub(crate) fn tree_profile(&self) -> Result<OwnerTreeProfile, AuxiliaryError> {
+        if self.vertex_count == 0 {
+            return Ok(OwnerTreeProfile {
+                bottleneck: Vec::new(),
+                distance: Vec::new(),
+            });
+        }
+        let mut adjacency = vec![Vec::new(); self.vertex_count];
+        for edge in &self.tree_edges {
+            adjacency[edge.u].push((edge.v, edge.weight));
+            adjacency[edge.v].push((edge.u, edge.weight));
+        }
+        let mut bottleneck = vec![0_u128; self.vertex_count];
+        let mut distance = vec![0_u128; self.vertex_count];
+        let mut parent = vec![usize::MAX; self.vertex_count];
+        let mut stack = vec![0];
+        parent[0] = 0;
+        while let Some(vertex) = stack.pop() {
+            for &(next, weight) in &adjacency[vertex] {
+                if parent[next] != usize::MAX {
+                    continue;
+                }
+                parent[next] = vertex;
+                bottleneck[next] = bottleneck[vertex].max(weight);
+                distance[next] = distance[vertex]
+                    .checked_add(weight)
+                    .ok_or(AuxiliaryError::ArithmeticOverflow)?;
+                stack.push(next);
+            }
+        }
+        if parent.contains(&usize::MAX) {
+            return Err(AuxiliaryError::DisconnectedAuxiliaryGraph);
+        }
+        Ok(OwnerTreeProfile {
+            bottleneck,
+            distance,
+        })
+    }
 }
 
 struct Dsu {
@@ -198,6 +246,14 @@ mod tests {
             .iter()
             .any(|edge| edge.original_edge == Some(0) && edge.weight == 2));
         assert_eq!(auxiliary.tree_edges.len(), auxiliary.vertex_count - 1);
+        let profile = auxiliary.tree_profile().unwrap();
+        assert_eq!(profile.distance[0], 0);
+        assert_eq!(profile.bottleneck[0], 0);
+        assert!(profile
+            .bottleneck
+            .iter()
+            .zip(&profile.distance)
+            .all(|(bottleneck, distance)| bottleneck <= distance));
     }
 
     #[test]
