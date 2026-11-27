@@ -79,8 +79,10 @@ pub(crate) fn build_owner_graph(
     let vertex_count = graph
         .original_to_vertex
         .iter()
-        .filter(|v| v.is_some())
-        .count();
+        .flatten()
+        .copied()
+        .max()
+        .map_or(0, |vertex| vertex + 1);
     let mut edge_order: Vec<_> = (0..graph.edges.len()).collect();
     edge_order.sort_by_key(|&i| (graph.edges[i].weight, graph.edges[i].original_edge));
     let mut dsu = Dsu::new(vertex_count);
@@ -463,5 +465,25 @@ mod tests {
             owners.route_certificates.request_indices.len(),
             owners.requests.len()
         );
+    }
+
+    #[test]
+    fn certifies_parallel_edges_after_zero_contraction_and_source_restriction() {
+        let graph =
+            crate::kintali_preprocess::preprocess(4, &[(0, 1, 0), (1, 2, 5), (1, 2, 7)], 0)
+                .unwrap();
+        let owners = build_owner_graph(&graph, 1).unwrap();
+
+        assert_eq!(graph.edges.len(), 2);
+        assert_eq!(owners.requests.len(), 2);
+        assert_eq!(owners.route_certificates.request_indices.len(), 2);
+        assert!(owners
+            .requests
+            .iter()
+            .any(|request| request.original_edge == 1 && request.projected_weight == 5));
+        assert!(owners
+            .requests
+            .iter()
+            .any(|request| request.original_edge == 2 && request.projected_weight == 7));
     }
 }
