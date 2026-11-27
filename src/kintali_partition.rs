@@ -229,7 +229,7 @@ pub(crate) fn partition(
         }
     }
 
-    if part_ids.iter().any(|&id| id == usize::MAX) {
+    if part_ids.contains(&usize::MAX) {
         return Err(PartitionError::ArithmeticOverflow);
     }
     let marked = marked
