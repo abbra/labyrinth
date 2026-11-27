@@ -264,6 +264,16 @@ mod tests {
     }
 
     #[test]
+    fn accumulates_paths_larger_than_a_physical_edge_weight() {
+        let mut graph = WeightedGraph::new(3);
+        graph.add_edge(0, 1, u64::MAX).expect("valid endpoint");
+        graph.add_edge(1, 2, u64::MAX).expect("valid endpoint");
+
+        let paths = graph.shortest_paths(0).expect("u128 path sum is valid");
+        assert_eq!(paths.distances[2], Some(2 * u128::from(u64::MAX)));
+    }
+
+    #[test]
     fn retains_self_loops_without_corrupting_distances() {
         let mut graph = WeightedGraph::new(2);
         graph.add_edge(0, 0, 0).expect("valid endpoint");

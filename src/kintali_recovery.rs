@@ -12,6 +12,7 @@ pub(crate) struct ParentEdge {
 pub(crate) enum RecoveryError {
     DistanceCountMismatch,
     InvalidSourceDistance,
+    MissingDistance { vertex: usize },
     MissingTightPredecessor { vertex: usize },
 }
 
@@ -30,6 +31,9 @@ pub(crate) fn recover_tree(
     }
     if distances.get(graph.source) != Some(&Some(0)) {
         return Err(RecoveryError::InvalidSourceDistance);
+    }
+    if let Some(vertex) = distances.iter().position(Option::is_none) {
+        return Err(RecoveryError::MissingDistance { vertex });
     }
 
     let mut component_parents = vec![None; component_count];
@@ -104,6 +108,7 @@ pub(crate) fn recover_tree(
     Ok(parents)
 }
 
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -174,6 +179,16 @@ mod tests {
         assert_eq!(
             recover_tree(&graph, &[Some(0), Some(3)]),
             Err(RecoveryError::MissingTightPredecessor { vertex: 1 })
+        );
+    }
+
+    #[test]
+    fn rejects_missing_source_component_distances() {
+        let graph = crate::kintali_preprocess::preprocess(3, &[(0, 1, 2), (1, 2, 3)], 0)
+            .expect("valid source graph");
+        assert_eq!(
+            recover_tree(&graph, &[Some(0), Some(2), None]),
+            Err(RecoveryError::MissingDistance { vertex: 2 })
         );
     }
 }
