@@ -173,17 +173,16 @@ pub(crate) fn preprocess(
         if let (Some(u), Some(v)) = (
             original_to_vertex[u_original],
             original_to_vertex[v_original],
-        ) {
-            if u != v {
-                mapped_edges.push(MappedEdge {
-                    u,
-                    v,
-                    weight,
-                    original_edge,
-                    original_u: u_original,
-                    original_v: v_original,
-                });
-            }
+        ) && u != v
+        {
+            mapped_edges.push(MappedEdge {
+                u,
+                v,
+                weight,
+                original_edge,
+                original_u: u_original,
+                original_v: v_original,
+            });
         }
     }
 

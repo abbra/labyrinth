@@ -108,7 +108,6 @@ pub(crate) fn recover_tree(
     Ok(parents)
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;

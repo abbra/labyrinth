@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-use crate::deterministic_routes::{certify_routes, RouteCertificates, RouteError};
+use crate::deterministic_routes::{RouteCertificates, RouteError, certify_routes};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum OwnerError {
@@ -69,7 +69,6 @@ pub(crate) struct OwnerGraph {
     pub(crate) requests: Vec<OwnerRequest>,
     pub(crate) route_certificates: RouteCertificates,
 }
-
 
 /// Builds the owner tree and projects every inter-owner physical edge into a request.
 pub(crate) fn build_owner_graph(
@@ -453,14 +452,18 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![0, 1]
         );
-        assert!(owners
-            .requests
-            .iter()
-            .any(|request| { request.original_edge == 0 && request.projected_weight == 2 }));
-        assert!(owners
-            .requests
-            .iter()
-            .any(|request| { request.original_edge == 2 && request.projected_weight == 10 }));
+        assert!(
+            owners
+                .requests
+                .iter()
+                .any(|request| { request.original_edge == 0 && request.projected_weight == 2 })
+        );
+        assert!(
+            owners
+                .requests
+                .iter()
+                .any(|request| { request.original_edge == 2 && request.projected_weight == 10 })
+        );
         assert_eq!(
             owners.route_certificates.request_indices.len(),
             owners.requests.len()
@@ -469,22 +472,25 @@ mod tests {
 
     #[test]
     fn certifies_parallel_edges_after_zero_contraction_and_source_restriction() {
-        let graph =
-            crate::kintali_preprocess::preprocess(4, &[(0, 1, 0), (1, 2, 5), (1, 2, 7)], 0)
-                .unwrap();
+        let graph = crate::kintali_preprocess::preprocess(4, &[(0, 1, 0), (1, 2, 5), (1, 2, 7)], 0)
+            .unwrap();
         let owners = build_owner_graph(&graph, 1).unwrap();
 
         assert_eq!(graph.edges.len(), 2);
         assert_eq!(owners.requests.len(), 2);
         assert_eq!(owners.route_certificates.request_indices.len(), 2);
-        assert!(owners
-            .requests
-            .iter()
-            .any(|request| request.original_edge == 1 && request.projected_weight == 5));
-        assert!(owners
-            .requests
-            .iter()
-            .any(|request| request.original_edge == 2 && request.projected_weight == 7));
+        assert!(
+            owners
+                .requests
+                .iter()
+                .any(|request| request.original_edge == 1 && request.projected_weight == 5)
+        );
+        assert!(
+            owners
+                .requests
+                .iter()
+                .any(|request| request.original_edge == 2 && request.projected_weight == 7)
+        );
     }
 
     #[test]

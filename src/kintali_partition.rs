@@ -302,12 +302,12 @@ mod tests {
         let result =
             partition(vertex_count, edges, designated, j, radius).expect("valid partition input");
         let mut distances = vec![vec![None; vertex_count]; vertex_count];
-        for source in 0..vertex_count {
-            distances[source][source] = Some(0_u128);
+        for (source, row) in distances.iter_mut().enumerate() {
+            row[source] = Some(0_u128);
             let mut heap = BinaryHeap::new();
             heap.push(Reverse((0_u128, source)));
             while let Some(Reverse((distance, vertex))) = heap.pop() {
-                if distances[source][vertex] != Some(distance) {
+                if row[vertex] != Some(distance) {
                     continue;
                 }
                 for &(u, v, weight) in edges {
@@ -322,8 +322,8 @@ mod tests {
                         let Some(candidate) = distance.checked_add(weight) else {
                             continue;
                         };
-                        if distances[source][neighbor].is_none_or(|known| candidate < known) {
-                            distances[source][neighbor] = Some(candidate);
+                        if row[neighbor].is_none_or(|known| candidate < known) {
+                            row[neighbor] = Some(candidate);
                             heap.push(Reverse((candidate, neighbor)));
                         }
                     }
@@ -340,10 +340,10 @@ mod tests {
             * radius;
         for u in 0..vertex_count {
             for v in 0..vertex_count {
-                if result.part_ids[u] == result.part_ids[v] {
-                    if let Some(distance) = distances[u][v] {
-                        assert!(distance <= diameter_limit, "part pair ({u}, {v})");
-                    }
+                if result.part_ids[u] == result.part_ids[v]
+                    && let Some(distance) = distances[u][v]
+                {
+                    assert!(distance <= diameter_limit, "part pair ({u}, {v})");
                 }
             }
         }
