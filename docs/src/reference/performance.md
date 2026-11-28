@@ -46,11 +46,12 @@ It validates each route outside the timed batch.
 
 ### Running the shared algorithm sweep
 
-`cargo run --release --example bfs_compare` runs seven methods on the same
+`cargo run --release --example bfs_compare` runs eight methods on the same
 16×16 and 32×32 boards: `Model`, queue BFS, bidirectional BFS, Manhattan A*,
-both transformers and the Gholami–Hajiaghayi scan base case. The default is
-nine rotated samples, an open board and seed 1 for both backtracker workloads.
-Results are per-board medians in microseconds; seeds are reported separately.
+both transformers, the Gholami–Hajiaghayi scan base case, and Kintali's
+deterministic SSSP solver (`kintali`). The default is nine rotated samples,
+an open board and seed 1 for both backtracker workloads. Results are per-board
+medians in microseconds; seeds are reported separately.
 
 ```sh
 # All powers of two from 16 through 1024, all three workloads, one sample per method
@@ -70,38 +71,65 @@ This extra target-selection work is timed, not supplied by the BFS oracle.
 
 ### Weighted single-source search on unit-edge mazes
 
-[`gh_scan_base` implements Algorithm 8, lines 3–6](https://arxiv.org/html/2611.34911v1#algorithm8).
-The problem in the paper is distances from one source to **all** reachable vertices.
-Its randomized hierarchy is never selected here: the base case applies when
-*N* ≤ ⌈log₂(*N* + 2)⌉⁶⁴, including every supported maze. Our edges are all
-positive and unit length, so there are no zero-edge components to contract.
-Each leg scans finite unsettled labels for Dijkstra's minimum until none remain,
-then builds the entire predecessor tree by traversing tight edges in queue and
-neighbour-slot order. The first remaining goal in this traversal supplies the leg;
-neither pass stops there. Unreachable cells retain infinite distance.
+[`gh_scan_base` implements Algorithm 8, lines 3–6](https://arxiv.org/html/2611.34911v1#algorithm8),
+and `kintali` runs `WeightedGraph::shortest_paths_kintali`, implementing
+[Kintali's deterministic $O(m + n \log \log \log n)$ SSSP algorithm](https://shivakintali.github.io/papers/SSSP.pdf).
+The problem in both papers is exact distances from one source to **all** reachable vertices.
+In the asymptotic proof, the base case applies whenever *N* ≤ ⌈log₂(*N* + 2)⌉⁶⁴
+(which covers every maze that fits in RAM). `gh_scan_base` measures that scan-based
+base case directly, whereas `kintali` intentionally exercises the full deterministic
+weighted hierarchy — owner decomposition, pivot-route certification, radial auxiliary
+coordinates, outer state graph, and threshold hierarchy — on every leg with a practical
+owner bound `max(2, ceil(log₂(N + 2)))`. Our edges are all positive and unit length, so
+there are no zero-edge components to contract. Each leg computes full source distances,
+then builds the predecessor tree by traversing tight edges in queue and neighbour-slot
+order. The first remaining goal in this traversal supplies the leg; neither pass stops
+there. Unreachable cells retain infinite distance.
 
 Median µs per solve, five rotated calibrated batches on CPU 2, seed 1 for backtrackers
-(`--sizes 32,64 --runs 5`). All six boards matched the queue BFS reference route.
+(`taskset -c 2 cargo run --release --example bfs_compare -- --sizes 32,64 --runs 5`,
+run on 2026-11-28). All six boards matched the queue BFS reference route.
 
-| Side | Board | GH scan base | Queue BFS | Model |
-|---:|---|---:|---:|---:|
-| 32 | Open | 26.955 | 4.740 | 0.045 |
-| 32 | Single-goal backtracker | 6.179 | 1.634 | 1.634 |
-| 32 | Four-goal backtracker | 25.043 | 3.468 | 2.972 |
-| 64 | Open | 119.494 | 17.663 | 0.105 |
-| 64 | Single-goal backtracker | 28.949 | 6.462 | 6.982 |
-| 64 | Four-goal backtracker | 156.231 | 25.144 | 22.698 |
+| Side | Board | Kintali | GH scan base | Queue BFS | Model |
+|---:|---|---:|---:|---:|---:|
+| 32 | Open | 1,592.978 | 22.279 | 4.546 | 0.042 |
+| 32 | Single-goal backtracker | 799.020 | 6.049 | 1.579 | 1.558 |
+| 32 | Four-goal backtracker | 3,122.549 | 24.077 | 3.281 | 2.862 |
+| 64 | Open | 7,618.473 | 115.664 | 16.926 | 0.103 |
+| 64 | Single-goal backtracker | 4,008.890 | 28.193 | 6.317 | 6.790 |
+| 64 | Four-goal backtracker | 15,109.378 | 150.171 | 24.021 | 21.607 |
+
+Single-batch sweep across sides 16 through 128 on CPU 2
+(`taskset -c 2 cargo run --release --example bfs_compare -- --sizes 16,32,64,128 --runs 1`,
+µs per solve, seed 1 for backtrackers):
+
+| Side | Board | Kintali | GH scan base | Wall-skipping | Dense transformer | Queue BFS | Model |
+|---:|---|---:|---:|---:|---:|---:|---:|
+| 16 | Open | 584.009 | 6.345 | 28.817 | 28.833 | 1.615 | 0.036 |
+| 16 | Single-goal backtracker | 222.422 | 1.953 | 18.779 | 44.050 | 0.637 | 0.710 |
+| 16 | Four-goal backtracker | 871.305 | 7.351 | 27.273 | 63.641 | 1.380 | 1.216 |
+| 32 | Open | 2,457.234 | 30.874 | 221.203 | 222.418 | 6.313 | 0.057 |
+| 32 | Single-goal backtracker | 896.778 | 7.160 | 200.398 | 493.854 | 2.276 | 2.216 |
+| 32 | Four-goal backtracker | 3,106.279 | 24.743 | 274.532 | 634.413 | 3.364 | 3.269 |
+| 64 | Open | 8,715.507 | 117.515 | 1,246.741 | 1,264.360 | 17.075 | 0.090 |
+| 64 | Single-goal backtracker | 3,709.720 | 27.847 | 2,423.672 | 5,219.272 | 6.370 | 6.650 |
+| 64 | Four-goal backtracker | 14,688.600 | 147.681 | 7,333.189 | 16,097.498 | 23.839 | 20.963 |
+| 128 | Open | 44,459.187 | 778.427 | 10,351.961 | 10,652.444 | 81.479 | 0.182 |
+| 128 | Single-goal backtracker | 23,846.916 | 247.938 | 39,856.530 | 87,270.248 | 46.329 | 28.979 |
+| 128 | Four-goal backtracker | 95,262.522 | 1,227.158 | 54,244.046 | 120,450.419 | 80.466 | 60.165 |
 
 The useful idea is to separate distance computation from deterministic readout:
 a tight edge advances exactly one BFS level here. `Model` already uses that
 condition to resolve tied meeting paths without building a full source tree.
 The transformer records the first eligible downhill slot at wave arrival; a
 separate tree pass would duplicate that decision and would not reduce layer
-count. These results compare the base case, **not** the weighted hierarchy.
+count. On unit-edge grids, the full weighted hierarchy carries substantial
+constant-factor overhead compared to BFS and `gh_scan_base`, though by 128×128
+single-goal backtrackers it is already faster than both transformer baselines.
 
 ### Shared sweep results
 
-This earlier sweep predates the seventh method.
+This earlier 16–1024 sweep predates the seventh (`gh_scan_base`) and eighth (`kintali`) methods.
 
 Times are microseconds per complete solve, including packing but excluding maze and
 solver construction. Each entry is one calibrated batch, not a multi-run median.
