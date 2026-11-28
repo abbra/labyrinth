@@ -158,6 +158,20 @@ impl WeightedGraph {
             predecessors,
         })
     }
+
+    /// Computes exact shortest-path distances and a predecessor tree from `source`
+    /// using Kintali's deterministic single-source shortest-path algorithm.
+    ///
+    /// Distances use a `u128` accumulator; edge weights remain `u64`.
+    ///
+    /// # Errors
+    /// Returns an error if `source` is outside this graph or a path sum overflows `u128`.
+    pub fn shortest_paths_kintali(
+        &self,
+        source: usize,
+    ) -> Result<WeightedPaths, WeightedGraphError> {
+        crate::kintali_sssp::solve(self.vertex_count(), &self.edges, source)
+    }
 }
 
 #[cfg(test)]

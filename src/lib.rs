@@ -7,14 +7,16 @@
 //! evaluates the same weights on traversable cells only. All three implement
 //! [`Solver`] for graphs with at most [`MAX_DEGREE`] neighbours per cell.
 
-mod kintali_auxiliary;
-mod kintali;
-mod kintali_partition;
-mod kintali_quotient;
-#[cfg(test)]
 mod deterministic_routes;
+mod kintali;
+mod kintali_auxiliary;
+mod kintali_owner;
+mod kintali_partition;
 mod kintali_preprocess;
+mod kintali_quotient;
 mod kintali_recovery;
+mod kintali_sssp;
+mod kintali_state;
 
 mod maze;
 mod model;
