@@ -13,6 +13,8 @@ use std::time::Duration;
 
 #[path = "bfs_compare/gh_base.rs"]
 mod gh_base;
+#[path = "bfs_compare/kintali.rs"]
+mod kintali;
 #[path = "bfs_compare/nearest.rs"]
 mod nearest;
 #[path = "bfs_compare/options.rs"]
@@ -20,7 +22,7 @@ mod options;
 
 use labyrinth::{Cell, Maze, Model, Solver, Transformer, WallSkippingTransformer};
 
-const METHODS: [&str; 7] = [
+const METHODS: [&str; 8] = [
     "model",
     "bfs",
     "bidirectional_bfs",
@@ -28,6 +30,7 @@ const METHODS: [&str; 7] = [
     "transformer",
     "wall_skipping",
     "gh_scan_base",
+    "kintali",
 ];
 
 fn main() {
@@ -119,6 +122,7 @@ fn benchmark(name: &str, side: usize, seed: Option<usize>, runs: usize, maze: &M
                     4 => transformer.solve(maze),
                     5 => compact.solve(maze),
                     6 => gh_base::solve(maze),
+                    7 => kintali::solve(maze),
                     _ => unreachable!(),
                 }
             });
