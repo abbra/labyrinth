@@ -1,5 +1,7 @@
 //! Radial auxiliary metric for owner-coordinate computation.
 
+use std::cmp::Reverse;
+use std::collections::BinaryHeap;
 use std::fmt;
 
 use crate::kintali_owner::OwnerGraph;
@@ -13,8 +15,8 @@ pub(crate) enum AuxiliaryError {
     InvalidCoordinateCount { expected: usize, actual: usize },
     MissingOriginalEdge { original_edge: usize },
     InvalidAuxiliaryWeight { original_edge: usize },
-
 }
+
 impl fmt::Display for AuxiliaryError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -30,13 +32,25 @@ impl fmt::Display for AuxiliaryError {
                 write!(f, "missing source edge {original_edge} for radial edge")
             }
             Self::InvalidAuxiliaryWeight { original_edge } => {
-                write!(f, "invalid auxiliary weight for source edge {original_edge}")
+                write!(
+                    f,
+                    "invalid auxiliary weight for source edge {original_edge}"
+                )
             }
+        }
     }
 }
 
-}
 impl std::error::Error for AuxiliaryError {}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct MacroEdge {
+    pub(crate) u: usize,
+    pub(crate) v: usize,
+    pub(crate) weight: u64,
+    pub(crate) original_edge: usize,
+    pub(crate) dictionary_index: usize,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct AuxiliaryEdge {
@@ -164,12 +178,8 @@ impl AuxiliaryGraph {
         if parent.contains(&usize::MAX) {
             return Err(AuxiliaryError::DisconnectedAuxiliaryGraph);
         }
-        let tree_piece = overlapping_pieces(
-            self.vertex_count,
-            &self.tree_edges,
-            &bottleneck,
-            &distance,
-        );
+        let tree_piece =
+            overlapping_pieces(self.vertex_count, &self.tree_edges, &bottleneck, &distance);
         let graph_piece = overlapping_pieces(
             self.vertex_count,
             &self.radial_edges,
@@ -184,7 +194,13 @@ impl AuxiliaryGraph {
                 origins[piece] = radius;
             }
         }
-        let mut width = vec![Dyadic { origin: 0, exponent: 0 }; self.vertex_count];
+        let mut width = vec![
+            Dyadic {
+                origin: 0,
+                exponent: 0
+            };
+            self.vertex_count
+        ];
         let mut upper_marker = width.clone();
         for vertex in 1..self.vertex_count {
             let origin = origins[graph_piece[vertex]];
@@ -209,8 +225,65 @@ impl AuxiliaryGraph {
             upper_marker,
             atom,
         })
-}
     }
+
+    /// Computes exact distances `J_v` from the identified pivot root `0` in the auxiliary graph.
+    pub(crate) fn compute_owner_coordinates(&self) -> Result<Vec<u128>, AuxiliaryError> {
+        if self.vertex_count == 0 {
+            return Ok(Vec::new());
+        }
+        let mut adjacency = vec![Vec::new(); self.vertex_count];
+        for edge in &self.radial_edges {
+            adjacency[edge.u].push((edge.v, edge.weight));
+            adjacency[edge.v].push((edge.u, edge.weight));
+        }
+        let mut distance = vec![None; self.vertex_count];
+        let mut settled = vec![false; self.vertex_count];
+        let mut heap = BinaryHeap::new();
+        distance[0] = Some(0);
+        heap.push(Reverse((0_u128, 0_usize)));
+        while let Some(Reverse((dist, vertex))) = heap.pop() {
+            if settled[vertex] || distance[vertex] != Some(dist) {
+                continue;
+            }
+            settled[vertex] = true;
+            for &(next, weight) in &adjacency[vertex] {
+                if settled[next] {
+                    continue;
+                }
+                let candidate = dist
+                    .checked_add(weight)
+                    .ok_or(AuxiliaryError::ArithmeticOverflow)?;
+                if distance[next].is_none_or(|known| candidate < known) {
+                    distance[next] = Some(candidate);
+                    heap.push(Reverse((candidate, next)));
+                }
+            }
+        }
+        distance
+            .into_iter()
+            .map(|entry| entry.ok_or(AuxiliaryError::DisconnectedAuxiliaryGraph))
+            .collect()
+    }
+
+    /// Projects auxiliary owner coordinates back to `SourceGraph` vertices (0 for every pivot).
+    pub(crate) fn source_owner_coordinates(
+        &self,
+        owner_coordinate: &[u128],
+    ) -> Result<Vec<u128>, AuxiliaryError> {
+        if owner_coordinate.len() != self.vertex_count {
+            return Err(AuxiliaryError::InvalidCoordinateCount {
+                expected: self.vertex_count,
+                actual: owner_coordinate.len(),
+            });
+        }
+        Ok(self
+            .vertex_map
+            .iter()
+            .map(|&aux_vertex| owner_coordinate[aux_vertex])
+            .collect())
+    }
+}
 
 struct Dsu {
     parent: Vec<usize>,
@@ -274,22 +347,18 @@ fn overlapping_pieces(
     let mut component = vec![0; vertex_count];
     let mut labels = vec![usize::MAX; vertex_count];
     let mut next_label = 1;
-    for vertex in 1..vertex_count {
+    for (vertex, entry) in component.iter_mut().enumerate().skip(1) {
         let root = dsu.find(vertex);
         if labels[root] == usize::MAX {
             labels[root] = next_label;
             next_label += 1;
         }
-        component[vertex] = labels[root];
+        *entry = labels[root];
     }
     component
 }
 
-fn auxiliary_atoms(
-    vertex_count: usize,
-    edges: &[AuxiliaryEdge],
-    width: &[Dyadic],
-) -> Vec<usize> {
+fn auxiliary_atoms(vertex_count: usize, edges: &[AuxiliaryEdge], width: &[Dyadic]) -> Vec<usize> {
     let mut dsu = Dsu::new(vertex_count);
     for edge in edges {
         if edge.u == 0 || edge.v == 0 {
@@ -316,13 +385,13 @@ fn auxiliary_atoms(
     let mut atom = vec![0; vertex_count];
     let mut labels = vec![usize::MAX; vertex_count];
     let mut next_label = 1;
-    for vertex in 1..vertex_count {
+    for (vertex, entry) in atom.iter_mut().enumerate().skip(1) {
         let root = dsu.find(vertex);
         if labels[root] == usize::MAX {
             labels[root] = next_label;
             next_label += 1;
         }
-        atom[vertex] = labels[root];
+        *entry = labels[root];
     }
     atom
 }
@@ -342,7 +411,15 @@ pub(crate) fn build(
         }
     }
 
-    let mut request_by_original_edge = vec![None; graph.edges.iter().map(|edge| edge.original_edge).max().map_or(0, |id| id + 1)];
+    let mut request_by_original_edge = vec![
+        None;
+        graph
+            .edges
+            .iter()
+            .map(|edge| edge.original_edge)
+            .max()
+            .map_or(0, |id| id + 1)
+    ];
     for (request_index, request) in owners.requests.iter().enumerate() {
         request_by_original_edge[request.original_edge] = Some(request_index);
     }
@@ -374,17 +451,16 @@ pub(crate) fn build(
                 .ok_or(AuxiliaryError::MissingRouteCertificate {
                     original_edge: edge.original_edge,
                 })?;
-            let factor = 1_u128
-                .checked_shl(owners.route_certificates.common_factor.exponent)
-                .ok_or(AuxiliaryError::ArithmeticOverflow)?;
-            name.checked_mul(factor)
-                .ok_or(AuxiliaryError::ArithmeticOverflow)?
+            let Some(factor) = 1_u128.checked_shl(owners.route_certificates.common_factor.exponent)
+            else {
+                continue;
+            };
+            let Some(detour) = name.checked_mul(factor) else {
+                continue;
+            };
+            detour
         };
-        if detour
-            .checked_mul(2)
-            .ok_or(AuxiliaryError::ArithmeticOverflow)?
-            > u128::from(edge.weight)
-        {
+        if detour.saturating_mul(2) > u128::from(edge.weight) {
             continue;
         }
         let weight = u128::from(edge.weight)
@@ -401,7 +477,6 @@ pub(crate) fn build(
             });
         }
     }
-
 
     let mut candidates = radial_edges.clone();
     candidates.sort_by_key(|edge| (edge.weight, edge.original_edge, edge.u, edge.v));
@@ -421,7 +496,6 @@ pub(crate) fn build(
         radial_edges,
         tree_edges,
     })
-
 }
 /// Removes radial edges strictly dominated by the route through their endpoints' pivots.
 pub(crate) fn retain_nondominated_radial_edges(
@@ -462,82 +536,147 @@ pub(crate) fn retain_nondominated_radial_edges(
     Ok(retained)
 }
 
+/// Returns all inter-owner macro edges (`2 * d_e > w(e)`) with their certificate dictionary indices.
+pub(crate) fn macro_edges(
+    graph: &SourceGraph,
+    owners: &OwnerGraph,
+) -> Result<Vec<MacroEdge>, AuxiliaryError> {
+    let max_edge = graph
+        .edges
+        .iter()
+        .map(|edge| edge.original_edge)
+        .max()
+        .map_or(0, |id| id + 1);
+    let mut request_by_original_edge = vec![None; max_edge];
+    for (request_index, request) in owners.requests.iter().enumerate() {
+        request_by_original_edge[request.original_edge] = Some(request_index);
+    }
+
+    let factor = 1_u128.checked_shl(owners.route_certificates.common_factor.exponent);
+    let mut macros = Vec::new();
+    for edge in &graph.edges {
+        if owners.decomposition.owner[edge.u] == owners.decomposition.owner[edge.v] {
+            continue;
+        }
+        let request_index = request_by_original_edge
+            .get(edge.original_edge)
+            .and_then(|index| *index)
+            .ok_or(AuxiliaryError::MissingRouteCertificate {
+                original_edge: edge.original_edge,
+            })?;
+        let dictionary_index = *owners
+            .route_certificates
+            .request_indices
+            .get(request_index)
+            .ok_or(AuxiliaryError::MissingRouteCertificate {
+                original_edge: edge.original_edge,
+            })?;
+        let name = *owners
+            .route_certificates
+            .dictionary
+            .get(dictionary_index)
+            .ok_or(AuxiliaryError::MissingRouteCertificate {
+                original_edge: edge.original_edge,
+            })?;
+        let is_macro = match factor.and_then(|f| name.checked_mul(f)) {
+            Some(detour) => detour.saturating_mul(2) > u128::from(edge.weight),
+            None => true,
+        };
+        if is_macro {
+            macros.push(MacroEdge {
+                u: edge.u,
+                v: edge.v,
+                weight: edge.weight,
+                original_edge: edge.original_edge,
+                dictionary_index,
+            });
+        }
+    }
+    Ok(macros)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn keeps_intraowner_edges_and_contracts_pivots_to_root() {
-        let graph = crate::kintali_preprocess::preprocess(
-            3,
-            &[(0, 1, 2), (1, 2, 3), (0, 2, 10)],
-            0,
-        )
-        .unwrap();
+        let graph =
+            crate::kintali_preprocess::preprocess(3, &[(0, 1, 2), (1, 2, 3), (0, 2, 10)], 0)
+                .unwrap();
         let owners = crate::kintali_owner::build_owner_graph(&graph, 3).unwrap();
         let auxiliary = build(&graph, &owners).unwrap();
 
         assert_eq!(auxiliary.vertex_map[owners.decomposition.pivots[0]], 0);
         assert_eq!(auxiliary.vertex_count, 3);
-        assert!(auxiliary
-            .radial_edges
-            .iter()
-            .any(|edge| edge.original_edge == Some(0) && edge.weight == 2));
+        assert!(
+            auxiliary
+                .radial_edges
+                .iter()
+                .any(|edge| edge.original_edge == Some(0) && edge.weight == 2)
+        );
         assert_eq!(auxiliary.tree_edges.len(), auxiliary.vertex_count - 1);
         let profile = auxiliary.tree_profile().unwrap();
         assert_eq!(profile.parent[0], 0);
         assert_eq!(profile.distance[0], 0);
         assert_eq!(profile.bottleneck[0], 0);
-        assert!(profile
-            .bottleneck
-            .iter()
-            .zip(&profile.distance)
-            .all(|(bottleneck, distance)| bottleneck <= distance));
+        assert!(
+            profile
+                .bottleneck
+                .iter()
+                .zip(&profile.distance)
+                .all(|(bottleneck, distance)| bottleneck <= distance)
+        );
         for vertex in 1..auxiliary.vertex_count {
             let width = profile.width[vertex];
             assert!(width.origin > 0);
-            assert!(!compare_dyadic_to_integer(
-                Dyadic {
-                    exponent: width.exponent + 5,
-                    ..width
-                },
-                profile.bottleneck[vertex],
-            )
-            .is_gt());
-            assert!(compare_dyadic_to_integer(
-                Dyadic {
-                    exponent: width.exponent + 6,
-                    ..width
-                },
-                profile.bottleneck[vertex],
-            )
-            .is_gt());
-            assert!(compare_dyadic(
-                profile.upper_marker[vertex],
-                Dyadic {
-                    origin: width.origin,
-                    exponent: grid_floor_exponent(width.origin, profile.distance[vertex]) + 1,
-                },
-            )
-            .is_eq());
+            assert!(
+                !compare_dyadic_to_integer(
+                    Dyadic {
+                        exponent: width.exponent + 5,
+                        ..width
+                    },
+                    profile.bottleneck[vertex],
+                )
+                .is_gt()
+            );
+            assert!(
+                compare_dyadic_to_integer(
+                    Dyadic {
+                        exponent: width.exponent + 6,
+                        ..width
+                    },
+                    profile.bottleneck[vertex],
+                )
+                .is_gt()
+            );
+            assert!(
+                compare_dyadic(
+                    profile.upper_marker[vertex],
+                    Dyadic {
+                        origin: width.origin,
+                        exponent: grid_floor_exponent(width.origin, profile.distance[vertex]) + 1,
+                    },
+                )
+                .is_eq()
+            );
         }
     }
 
     #[test]
     fn filters_an_interowner_edge_when_its_certified_detour_is_too_large() {
-        let graph = crate::kintali_preprocess::preprocess(
-            3,
-            &[(0, 1, 1), (1, 2, 1), (0, 2, 100)],
-            0,
-        )
-        .unwrap();
+        let graph =
+            crate::kintali_preprocess::preprocess(3, &[(0, 1, 1), (1, 2, 1), (0, 2, 100)], 0)
+                .unwrap();
         let owners = crate::kintali_owner::build_owner_graph(&graph, 1).unwrap();
         let auxiliary = build(&graph, &owners).unwrap();
 
-        assert!(!auxiliary
-            .radial_edges
-            .iter()
-            .any(|edge| edge.original_edge == Some(2)));
+        assert!(
+            !auxiliary
+                .radial_edges
+                .iter()
+                .any(|edge| edge.original_edge == Some(2))
+        );
         assert_eq!(auxiliary.tree_edges.len(), auxiliary.vertex_count - 1);
     }
     #[test]
@@ -563,22 +702,26 @@ mod tests {
             origin,
             exponent: floor - 5,
         };
-        assert!(!compare_dyadic_to_integer(
-            Dyadic {
-                exponent: width.exponent + 5,
-                ..width
-            },
-            radius,
-        )
-        .is_gt());
-        assert!(compare_dyadic_to_integer(
-            Dyadic {
-                exponent: width.exponent + 6,
-                ..width
-            },
-            radius,
-        )
-        .is_gt());
+        assert!(
+            !compare_dyadic_to_integer(
+                Dyadic {
+                    exponent: width.exponent + 5,
+                    ..width
+                },
+                radius,
+            )
+            .is_gt()
+        );
+        assert!(
+            compare_dyadic_to_integer(
+                Dyadic {
+                    exponent: width.exponent + 6,
+                    ..width
+                },
+                radius,
+            )
+            .is_gt()
+        );
 
         let unit = Dyadic {
             origin: 1,
@@ -600,7 +743,15 @@ mod tests {
                     original_edge: None,
                 },
             ],
-            &[Dyadic { origin: 0, exponent: 0 }, unit, unit, unit],
+            &[
+                Dyadic {
+                    origin: 0,
+                    exponent: 0,
+                },
+                unit,
+                unit,
+                unit,
+            ],
         );
         assert_eq!(atoms[1], atoms[2]);
         assert_ne!(atoms[2], atoms[3]);
@@ -608,12 +759,9 @@ mod tests {
 
     #[test]
     fn removes_radial_edges_dominated_by_endpoint_pivot_route() {
-        let graph = crate::kintali_preprocess::preprocess(
-            3,
-            &[(0, 1, 10), (0, 2, 10), (1, 2, 21)],
-            0,
-        )
-        .unwrap();
+        let graph =
+            crate::kintali_preprocess::preprocess(3, &[(0, 1, 10), (0, 2, 10), (1, 2, 21)], 0)
+                .unwrap();
         let auxiliary = AuxiliaryGraph {
             vertex_count: 3,
             vertex_map: vec![0, 1, 2],
@@ -639,8 +787,7 @@ mod tests {
             ],
             tree_edges: Vec::new(),
         };
-        let retained =
-            retain_nondominated_radial_edges(&graph, &auxiliary, &[0, 10, 10]).unwrap();
+        let retained = retain_nondominated_radial_edges(&graph, &auxiliary, &[0, 10, 10]).unwrap();
         assert_eq!(
             retained
                 .iter()
@@ -650,4 +797,3 @@ mod tests {
         );
     }
 }
-
