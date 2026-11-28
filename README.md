@@ -13,7 +13,7 @@ darts — and visits every goal.
 
 | Crate | Purpose |
 |-------|---------|
-| **labyrinth** | Library. Maze graph, optimized BFS solver, trace and transformer |
+| **labyrinth** | Library. Maze graph, optimized BFS solver, trace, transformer, and weighted SSSP (Dijkstra + Kintali) |
 | **labyrinth-server** | Web server. Board shapes, maze generators, HTTP API, browser UI |
 | **labyrinth-wasm** | Browser bindings. Local generation and solving for the WASM demo |
 
@@ -49,7 +49,8 @@ with `scripts/local-ci.sh` — see
 | `gh_scan_base` | Scan-based baseline |
 
 The HTTP API accepts the method as `?solver=`; the web UI offers the same
-seven.
+seven. The `bfs_compare` benchmark example also includes an eighth method,
+`kintali`, running `WeightedGraph::shortest_paths_kintali`.
 
 ## Development
 
