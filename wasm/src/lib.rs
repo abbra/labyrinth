@@ -40,6 +40,7 @@ struct Solved {
     tokens: usize,
     token_passes: usize,
     micros: u128,
+    nanos: u128,
     reached_cells: usize,
     open_cells: usize,
 }
@@ -105,9 +106,10 @@ pub fn solve_maze(
     let outcome =
         solvers::solve(&maze, (shape == Shape::Square).then_some(width), method).map_err(error)?;
     #[cfg(target_family = "wasm")]
-    let micros = ((performance_now() - started) * 1000.0) as u128;
+    let nanos = ((performance_now() - started) * 1_000_000.0) as u128;
     #[cfg(not(target_family = "wasm"))]
-    let micros = started.elapsed().as_micros();
+    let nanos = started.elapsed().as_nanos();
+    let micros = nanos / 1_000;
     json(&Solved {
         path: outcome.path,
         reached_at: outcome.reached_at,
@@ -115,6 +117,7 @@ pub fn solve_maze(
         tokens,
         token_passes: outcome.token_passes,
         micros,
+        nanos,
         reached_cells: outcome.reached_cells,
         open_cells,
     })

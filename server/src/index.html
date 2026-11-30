@@ -193,6 +193,7 @@
           <option value="transformer">Dense transformer · weighted graph</option>
           <option value="wall_skipping">Wall-skipping transformer · sparse weights</option>
           <option value="gh_scan_base">Gholami–Hajiaghayi · label-scan base case</option>
+          <option value="kintali">Kintali · deterministic weighted SSSP</option>
         </select>
       </label>
       <button class="primary" id="solve">Run solver</button>
@@ -274,7 +275,7 @@ const color = name => getComputedStyle(document.documentElement).getPropertyValu
 function setStatus(text, kind = "") { $("status").textContent = text; $("dot").className = "dot " + kind; }
 function showError(msg) { $("error").textContent = msg; if (msg) setStatus("Error", "bad"); }
 const fmt = n => n.toLocaleString();
-const fmtTime = us => us < 1000 ? `${us} µs` : us < 1e6 ? `${(us / 1000).toFixed(1)} ms` : `${(us / 1e6).toFixed(2)} s`;
+const fmtTime = ns => ns < 1000 ? `${ns} ns` : ns < 1e6 ? `${(ns / 1000).toFixed(1)} µs` : ns < 1e9 ? `${(ns / 1e6).toFixed(1)} ms` : `${(ns / 1e9).toFixed(2)} s`;
 const fmtBytes = b => b < 1024 ? `${b} B` : b < 1 << 20 ? `${(b / 1024).toFixed(1)} KiB` : `${(b / (1 << 20)).toFixed(1)} MiB`;
 
 async function api(path, body) {
@@ -443,11 +444,12 @@ function runStats(res) {
   $("r-path").textContent = solved ? fmt(res.path.length - 1) + " steps" : "–";
   const model = $("solver").value === "model";
   $("r-loops").textContent = res.loops ? fmt(res.loops) : "–";
-  $("r-time").textContent = fmtTime(res.micros);
+  const nanos = res.nanos ?? (res.micros * 1000);
+  $("r-time").textContent = fmtTime(nanos);
   $("r-tokens").textContent = model ? fmt(res.tokens) : "–";
   $("r-params").textContent = model ? fmt(params) : "–";
   $("r-passes").textContent = model ? fmt(res.token_passes) : "–";
-  $("r-perloop").textContent = res.loops ? fmtTime(Math.round(res.micros / res.loops)) : "–";
+  $("r-perloop").textContent = res.loops ? fmtTime(Math.round(nanos / res.loops)) : "–";
   if (res.heap) {
     $("r-allocs").textContent = fmt(res.heap.allocs);
     $("r-bytes").textContent = fmtBytes(res.heap.bytes);

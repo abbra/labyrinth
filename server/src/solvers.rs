@@ -8,7 +8,7 @@
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, VecDeque};
 
-use labyrinth::{Cell, Maze, Model, Solver, Transformer, WallSkippingTransformer};
+use labyrinth::{Cell, Maze, Model, Solver, Transformer, WallSkippingTransformer, WeightedGraph};
 
 /// The runnable solver implementations, in the paper's comparison order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -20,10 +20,11 @@ pub enum Method {
     Transformer,
     WallSkipping,
     GhScanBase,
+    Kintali,
 }
 
 /// Wire names, also the UI dropdown order.
-pub const METHODS: [(Method, &str); 7] = [
+pub const METHODS: [(Method, &str); 8] = [
     (Method::Model, "model"),
     (Method::Bfs, "bfs"),
     (Method::BidirectionalBfs, "bidirectional_bfs"),
@@ -31,6 +32,7 @@ pub const METHODS: [(Method, &str); 7] = [
     (Method::Transformer, "transformer"),
     (Method::WallSkipping, "wall_skipping"),
     (Method::GhScanBase, "gh_scan_base"),
+    (Method::Kintali, "kintali"),
 ];
 
 /// Parses a wire name.
@@ -97,6 +99,7 @@ pub fn solve(maze: &Maze, square_width: Option<usize>, method: Method) -> Result
         Method::Transformer => Ok(dense(Transformer::new().solve(maze), maze)),
         Method::WallSkipping => Ok(dense(WallSkippingTransformer::new().solve(maze), maze)),
         Method::GhScanBase => Ok(gh_scan_base(maze)),
+        Method::Kintali => Ok(kintali(maze)),
     }
 }
 
@@ -494,6 +497,77 @@ fn source_distances(maze: &Maze, source: usize) -> Vec<usize> {
     distance
 }
 
+/// Kintali deterministic weighted SSSP using a precomputed source-independent index,
+/// followed by tight-edge tree readout per leg.
+fn kintali(maze: &Maze) -> Outcome {
+    let mut graph = WeightedGraph::new(maze.cells().len());
+    for (cell, &kind) in maze.cells().iter().enumerate() {
+        if kind == Cell::Wall {
+            continue;
+        }
+        for &next in maze.neighbours(cell) {
+            if next > cell && maze.cells()[next] != Cell::Wall {
+                graph
+                    .add_edge(cell, next, 1)
+                    .expect("maze neighbours are in range");
+            }
+        }
+    }
+    let index = graph.prepare_kintali();
+    let mut wave = vec![None; maze.cells().len()];
+    let mut unvisited = vec![false; maze.cells().len()];
+    for &goal in maze.goals() {
+        unvisited[goal] = true;
+    }
+    let mut route = vec![maze.start()];
+    let mut source = maze.start();
+    let route = 'route: {
+        for _ in maze.goals() {
+            let distance = index
+                .shortest_paths(source)
+                .expect("maze source is in range")
+                .distances;
+            for (cell, &d) in distance.iter().enumerate() {
+                if let Some(dist) = d {
+                    note(&mut wave, cell, dist as usize);
+                }
+            }
+            let mut parent = vec![usize::MAX; distance.len()];
+            parent[source] = source;
+            let mut queue = VecDeque::from([source]);
+            let mut target = None;
+            while let Some(cell) = queue.pop_front() {
+                if target.is_none() && unvisited[cell] {
+                    target = Some(cell);
+                }
+                let Some(cell_dist) = distance[cell] else {
+                    continue;
+                };
+                for &next in maze.neighbours(cell) {
+                    if parent[next] == usize::MAX && distance[next] == Some(cell_dist + 1) {
+                        parent[next] = cell;
+                        queue.push_back(next);
+                    }
+                }
+            }
+            let Some(goal) = target else {
+                break 'route None;
+            };
+            let leg = route.len();
+            let mut cell = goal;
+            while cell != source {
+                route.push(cell);
+                cell = parent[cell];
+            }
+            route[leg..].reverse();
+            unvisited[goal] = false;
+            source = goal;
+        }
+        break 'route Some(route);
+    };
+    finish(wave, route)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -542,12 +616,14 @@ mod tests {
         );
         assert_eq!(bfs(&maze).path, Some(vec![0, 1, 3, 1, 2]));
         assert_eq!(gh_scan_base(&maze).path, Some(vec![0, 1, 3, 1, 2]));
+        assert_eq!(kintali(&maze).path, Some(vec![0, 1, 3, 1, 2]));
     }
 
     #[test]
     fn scans_match_queue_bfs_on_tied_goals() {
         let maze = square(3, b"G...S...G");
         assert_eq!(gh_scan_base(&maze).path, bfs(&maze).path);
+        assert_eq!(kintali(&maze).path, bfs(&maze).path);
         // 0 and 2 are not adjacent, so the leg back to goal 8 revisits cell 1.
         assert_eq!(bfs(&maze).path, Some(vec![4, 1, 0, 1, 2, 5, 8]));
     }
@@ -557,8 +633,10 @@ mod tests {
         let maze = square(3, b"SG.###..G");
         assert_eq!(bfs(&maze).path, None);
         assert_eq!(gh_scan_base(&maze).path, None);
+        assert_eq!(kintali(&maze).path, None);
         assert!(solve(&maze, None, Method::AStar).is_err());
         assert_eq!(solve(&maze, Some(3), Method::AStar).unwrap().path, None);
+        assert_eq!(parse_method("kintali"), Some(Method::Kintali));
         assert!(parse_method("spiral").is_none());
     }
 }

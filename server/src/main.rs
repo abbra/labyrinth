@@ -172,6 +172,7 @@ struct SolveResponse {
     open_cells: usize,
     reached_cells: usize,
     micros: u128,
+    nanos: u128,
     /// Heap use of the solve, from the counting allocator.
     #[serde(with = "UsageDef")]
     heap: alloc::Usage,
@@ -207,13 +208,13 @@ async fn solve(
         .acquire_owned()
         .await
         .expect("solve semaphore remains open");
-    let ((outcome, micros), heap) = tokio::task::spawn_blocking(move || {
+    let ((outcome, elapsed), heap) = tokio::task::spawn_blocking(move || {
         let _permit = permit;
         alloc::measure(|| {
             let started = Instant::now();
             (
                 solvers::solve(&maze, square_width, method),
-                started.elapsed().as_micros(),
+                started.elapsed(),
             )
         })
     })
@@ -228,7 +229,8 @@ async fn solve(
         loops: outcome.loops,
         tokens,
         open_cells,
-        micros,
+        micros: elapsed.as_micros(),
+        nanos: elapsed.as_nanos(),
         heap,
     }))
 }
