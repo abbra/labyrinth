@@ -21,15 +21,15 @@ fn weighted_graph(maze: &Maze) -> WeightedGraph {
     graph
 }
 
-fn source_distances(graph: &WeightedGraph, source: usize) -> Vec<Option<u128>> {
-    graph
-        .shortest_paths_kintali(source)
+fn source_distances(index: &labyrinth::KintaliIndex, source: usize) -> Vec<Option<u128>> {
+    index
+        .shortest_paths(source)
         .expect("maze source is in range")
         .distances
 }
 
 pub(super) fn solve(maze: &Maze) -> Option<Vec<usize>> {
-    let graph = weighted_graph(maze);
+    let index = weighted_graph(maze).prepare_kintali();
     let mut goals = vec![false; maze.cells().len()];
     for &goal in maze.goals() {
         goals[goal] = true;
@@ -37,7 +37,7 @@ pub(super) fn solve(maze: &Maze) -> Option<Vec<usize>> {
     let mut route = vec![maze.start()];
     let mut source = maze.start();
     for _ in maze.goals() {
-        let distance = source_distances(&graph, source);
+        let distance = source_distances(&index, source);
         let mut parent = vec![usize::MAX; distance.len()];
         parent[source] = source;
         let mut queue = VecDeque::from([source]);
@@ -84,9 +84,9 @@ mod tests {
     #[test]
     fn labels_beyond_goal_and_disconnected_goal() {
         let maze = square_maze(3, b"SG.###..G");
-        let graph = weighted_graph(&maze);
+        let index = weighted_graph(&maze).prepare_kintali();
         assert_eq!(
-            &source_distances(&graph, 0)[..3],
+            &source_distances(&index, 0)[..3],
             &[Some(0), Some(1), Some(2)]
         );
         assert_eq!(solve(&maze), None);

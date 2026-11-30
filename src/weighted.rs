@@ -17,6 +17,7 @@ pub struct WeightedGraph {
 #[derive(Clone, Copy, Debug)]
 struct AdjacentEdge {
     to: usize,
+    weight: u64,
     edge: EdgeId,
 }
 
@@ -99,8 +100,16 @@ impl WeightedGraph {
 
         let edge = self.edges.len();
         self.edges.push((u, v, weight));
-        self.adjacency[u].push(AdjacentEdge { to: v, edge });
-        self.adjacency[v].push(AdjacentEdge { to: u, edge });
+        self.adjacency[u].push(AdjacentEdge {
+            to: v,
+            weight,
+            edge,
+        });
+        self.adjacency[v].push(AdjacentEdge {
+            to: u,
+            weight,
+            edge,
+        });
         Ok(edge)
     }
 
@@ -128,7 +137,7 @@ impl WeightedGraph {
         let mut distances = vec![None; n];
         let mut predecessors = vec![None; n];
         let mut settled = vec![false; n];
-        let mut heap = BinaryHeap::new();
+        let mut heap = BinaryHeap::with_capacity(n);
         distances[source] = Some(0);
         heap.push(Reverse((0_u128, source)));
 
@@ -143,7 +152,7 @@ impl WeightedGraph {
                     continue;
                 }
                 let candidate = distance
-                    .checked_add(u128::from(self.edges[adjacent.edge].2))
+                    .checked_add(u128::from(adjacent.weight))
                     .ok_or(WeightedGraphError::DistanceOverflow)?;
                 if distances[adjacent.to].is_none_or(|known| candidate < known) {
                     distances[adjacent.to] = Some(candidate);
@@ -157,6 +166,16 @@ impl WeightedGraph {
             distances,
             predecessors,
         })
+    }
+
+    /// Precomputes source-independent Kintali SSSP structures for repeated queries.
+    ///
+    /// Use [`crate::KintaliIndex::shortest_paths`] to answer single-source shortest-path
+    /// queries without rebuilding the owner decomposition, route certificates, auxiliary
+    /// coordinates, or outer state graph.
+    #[must_use]
+    pub fn prepare_kintali(&self) -> crate::kintali_sssp::KintaliIndex {
+        crate::kintali_sssp::KintaliIndex::new(self.vertex_count(), &self.edges)
     }
 
     /// Computes exact shortest-path distances and a predecessor tree from `source`

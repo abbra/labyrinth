@@ -23,6 +23,7 @@ mod model;
 mod transformer;
 mod weighted;
 
+pub use kintali_sssp::KintaliIndex;
 pub use maze::{Cell, MAX_DEGREE, Maze, MazeError};
 pub use model::{Model, Trace};
 pub use transformer::{Transformer, WallSkippingTransformer};

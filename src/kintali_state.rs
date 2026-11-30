@@ -684,19 +684,17 @@ fn build_ordered_hierarchy(
     }
 }
 
-/// Evaluates the seeded outer state graph from the native inward copy of `s+` (Section 4.3).
-fn evaluate_state_graph(
-    graph: &SourceGraph,
+/// Evaluates the seeded outer state graph from the native inward copy of `source` (Section 4.3).
+pub(crate) fn evaluate_from_source(
     state_graph: &OuterStateGraph,
-    hierarchy: &OrderedHierarchy,
+    source: usize,
 ) -> Result<Vec<Option<u128>>, StateError> {
-    let _ = (&hierarchy.atom, &hierarchy.joins, &hierarchy.aligned_block);
     let vertex_count = state_graph.inward_native.len();
     let mut state_dist: Vec<Option<u128>> = vec![None; state_graph.state_count];
     let mut settled = vec![false; state_graph.state_count];
-    let mut heap = BinaryHeap::new();
+    let mut heap = BinaryHeap::with_capacity(state_graph.state_count);
 
-    let seed = state_graph.inward_native[graph.source];
+    let seed = state_graph.inward_native[source];
     state_dist[seed] = Some(0);
     heap.push(Reverse((0_u128, seed)));
 
@@ -737,16 +735,15 @@ fn evaluate_state_graph(
     Ok(vertex_dist)
 }
 
-/// Runs Sections 4.2 and 4.3 on the preprocessed source graph and returns exact distances
-/// for every vertex in `SourceGraph`.
-pub(crate) fn solve_outer_hierarchy(
+/// Builds the source-independent outer state graph and ordered hierarchy metadata.
+pub(crate) fn build_outer_state_graph(
     graph: &SourceGraph,
     owners: &OwnerGraph,
     auxiliary: &AuxiliaryGraph,
     aux_coordinates: &[u128],
     surviving_radial: &[AuxiliaryEdge],
     macros: &[MacroEdge],
-) -> Result<Vec<Option<u128>>, StateError> {
+) -> Result<OuterStateGraph, StateError> {
     let source_coords = auxiliary
         .source_owner_coordinates(aux_coordinates)
         .map_err(|_| StateError::InvalidCoordinateCount {
@@ -755,7 +752,30 @@ pub(crate) fn solve_outer_hierarchy(
         })?;
     let state_graph = build_state_graph(graph, &source_coords, surviving_radial, macros)?;
     let hierarchy = build_ordered_hierarchy(owners, &state_graph, macros);
-    evaluate_state_graph(graph, &state_graph, &hierarchy)
+    let _ = (&hierarchy.atom, &hierarchy.joins, &hierarchy.aligned_block);
+    Ok(state_graph)
+}
+
+/// Runs Sections 4.2 and 4.3 on the preprocessed source graph and returns exact distances
+/// for every vertex in `SourceGraph`.
+#[cfg(test)]
+pub(crate) fn solve_outer_hierarchy(
+    graph: &SourceGraph,
+    owners: &OwnerGraph,
+    auxiliary: &AuxiliaryGraph,
+    aux_coordinates: &[u128],
+    surviving_radial: &[AuxiliaryEdge],
+    macros: &[MacroEdge],
+) -> Result<Vec<Option<u128>>, StateError> {
+    let state_graph = build_outer_state_graph(
+        graph,
+        owners,
+        auxiliary,
+        aux_coordinates,
+        surviving_radial,
+        macros,
+    )?;
+    evaluate_from_source(&state_graph, graph.source)
 }
 
 #[cfg(test)]
