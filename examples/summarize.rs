@@ -106,10 +106,9 @@ fn summarize(text: &str, keep: usize) -> Vec<usize> {
             *freq.entry(w.as_str()).or_insert(0) += c;
         }
     }
-    let mut keywords: Vec<(&str, u32)> = freq.into_iter().collect();
-    keywords.sort_unstable_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
-    let keywords: HashSet<&str> =
-        keywords.into_iter().take(SEED_KEYWORDS).map(|(w, _)| w).collect();
+    let mut ranked: Vec<(&str, u32)> = freq.iter().map(|(w, c)| (*w, *c)).collect();
+    ranked.sort_unstable_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
+    let keywords: HashSet<&str> = ranked.iter().take(SEED_KEYWORDS).map(|(w, _)| *w).collect();
     let super_source = n;
     for (i, bag) in bags.iter().enumerate() {
         if bag.keys().any(|w| keywords.contains(w.as_str())) {
@@ -122,14 +121,36 @@ fn summarize(text: &str, keep: usize) -> Vec<usize> {
     let paths = graph
         .shortest_paths(super_source)
         .expect("distance fits u128 for document-sized graphs");
+
+    // Position+frequency prior in the spirit of SIA (Barrios et al. 2016):
+    // linear position decay keeps the lead sentence competitive, and the
+    // frequency term is averaged per distinct word so dense pseudo-sentences
+    // (markdown tables) cannot dominate by length alone.
+    let n_f = n as f64;
+    let mean_freq =
+        freq.values().map(|c| u64::from(*c)).sum::<u64>() as f64 / freq.len().max(1) as f64;
+    let max_freq = freq.values().copied().max().unwrap_or(0) as f64;
+    let freq_scale = (mean_freq * max_freq).max(1.0);
+    let sia: Vec<f64> = bags
+        .iter()
+        .enumerate()
+        .map(|(i, bag)| {
+            let position = (n - i) as f64 / n_f;
+            let word_freq: f64 = bag
+                .keys()
+                .filter_map(|w| freq.get(w.as_str()))
+                .map(|c| f64::from(*c))
+                .sum();
+            let avg_freq = word_freq / bag.len().max(1) as f64;
+            position + 1.0 + avg_freq / freq_scale
+        })
+        .collect();
+    let sia_max = sia.iter().copied().fold(0.0, f64::max).max(1e-9);
     let salience: Vec<f64> = (0..n)
         .map(|i| {
-            paths.distances[i]
-                .map_or(0.0, |d| 1.0 / (1.0 + d as f64 / SIM_SCALE))
+            let distance = paths.distances[i].map_or(0.0, |d| 1.0 / (1.0 + d as f64 / SIM_SCALE));
+            distance * (sia[i] / sia_max)
         })
-        // Bias toward the opening sentence, which carries the document topic.
-        .enumerate()
-        .map(|(i, s)| if i == 0 { s + 0.5 } else { s })
         .collect();
 
     // Greedy MMR: pick the most salient sentence that is not a near-duplicate
@@ -208,6 +229,13 @@ mod tests {
         assert_eq!(picked[0], 0, "opening sentence leads the summary");
         assert_eq!(summarize(text, 100).len(), sentences(text).len());
         assert!(summarize(text, 1).starts_with(&[0]));
+    }
+
+    #[test]
+    fn position_weighting_prefers_the_lead_on_ties() {
+        // Both sentences hold top keywords (equal distance salience); only
+        // the position term breaks the tie toward the document opening.
+        assert_eq!(summarize("Maze alpha. Maze beta.", 1), vec![0]);
     }
 
     #[test]
