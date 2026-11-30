@@ -13,7 +13,7 @@ use labyrinth::WeightedGraph;
 const STOPWORDS: [&str; 30] = [
     "a", "an", "and", "are", "as", "at", "be", "but", "by", "for", "from", "has", "have", "in",
     "is", "it", "its", "of", "on", "or", "that", "the", "their", "this", "to", "was", "were",
-    "which", "with", "with",
+    "which", "with", "without",
 ];
 
 /// Similarity below this adds nothing; edges keep the graph connected anyway.
@@ -23,29 +23,115 @@ const SEED_KEYWORDS: usize = 5;
 /// Weight of similarity-dedup in MMR against salience.
 const MMR_LAMBDA: f64 = 0.7;
 
-fn sentences(text: &str) -> Vec<String> {
+/// A filter style rejects text lines that are furniture, not prose. Markdown
+/// is line-oriented, so filtering happens per line before sentence scanning;
+/// compose styles with [`All`] and pass the result to [`summarize_with`].
+trait LineFilter {
+    /// `&mut self` lets a style track state (e.g. open code fences).
+    fn keep(&mut self, line: &str) -> bool;
+}
+
+/// Compose filter styles: a line survives only if every filter keeps it.
+struct All<'a>(Vec<&'a mut dyn LineFilter>);
+
+impl LineFilter for All<'_> {
+    fn keep(&mut self, line: &str) -> bool {
+        // Every filter sees every line: a stateful style must not be skipped
+        // just because an earlier one already rejected the line.
+        let mut kept = true;
+        for f in self.0.iter_mut() {
+            kept &= f.keep(line);
+        }
+        kept
+    }
+}
+
+/// Markdown furniture: headings, bullets, quotes, tables, and link-only lines.
+struct MarkdownFilter;
+
+impl LineFilter for MarkdownFilter {
+    fn keep(&mut self, line: &str) -> bool {
+        let line = line.trim();
+        line.is_empty()
+            || !(line.starts_with(['#', '>', '|', '`', '*'])
+                || line.starts_with("- ")
+                || is_link_only(line))
+    }
+}
+
+/// Stateful style: drop lines inside ``` fenced code blocks, including the
+/// fence lines themselves.
+#[derive(Default)]
+struct CodeFenceFilter {
+    inside: bool,
+}
+
+impl LineFilter for CodeFenceFilter {
+    fn keep(&mut self, line: &str) -> bool {
+        if line.trim_start().starts_with("```") {
+            self.inside = !self.inside;
+            return false;
+        }
+        !self.inside
+    }
+}
+
+/// `<url>`, `[text](url)`, or a bare URL after an optional bullet: navigation.
+fn is_link_only(line: &str) -> bool {
+    let t = line.trim_start_matches(['-', '*', ' ', '`']);
+    t.starts_with("http")
+        || (t.starts_with('[') && t.contains("]("))
+        || (t.starts_with('<') && t.ends_with('>'))
+}
+
+fn sentences(text: &str, filter: &mut dyn LineFilter) -> Vec<String> {
     // shortcut: naive splitter, "e.g." and abbreviations split too, fine for a prototype
     let mut out = Vec::new();
-    let mut start = 0;
-    for (i, c) in text.char_indices() {
-        if ".!?".contains(c)
-            && text[i + c.len_utf8()..]
+    let mut buf = String::new();
+    for line in text.lines() {
+        if !filter.keep(line) {
+            // dropped furniture interrupts the sentence it trails
+            flush(&mut buf, &mut out);
+            continue;
+        }
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let mut rest = line;
+        let mut from = 0;
+        while let Some(rel) = rest[from..].find(['.', '!', '?']) {
+            let end = from + rel;
+            if rest[end + 1..]
                 .chars()
                 .next()
                 .is_none_or(|next| next.is_whitespace())
-        {
-            let s = text[start..=i].trim();
-            if !s.is_empty() {
-                out.push(s.to_owned());
+            {
+                buf.push_str(&rest[..=end]);
+                flush(&mut buf, &mut out);
+                rest = rest[end + 1..].trim_start();
+                from = 0;
+            } else {
+                from = end + 1;
             }
-            start = i + c.len_utf8();
+        }
+        if !rest.is_empty() {
+            if !buf.is_empty() {
+                buf.push(' ');
+            }
+            buf.push_str(rest);
         }
     }
-    let tail = text[start..].trim();
-    if !tail.is_empty() {
-        out.push(tail.to_owned());
-    }
+    flush(&mut buf, &mut out);
     out
+}
+
+fn flush(buf: &mut String, out: &mut Vec<String>) {
+    let s = buf.trim();
+    if !s.is_empty() {
+        out.push(s.to_owned());
+    }
+    buf.clear();
 }
 
 fn words(sentence: &str) -> Vec<String> {
@@ -68,8 +154,16 @@ fn cosine(a: &HashMap<String, u32>, b: &HashMap<String, u32>, norm_a: f64, norm_
     f64::from(dot) / (norm_a * norm_b)
 }
 
+/// Default filter chain: markdown furniture plus fenced code blocks.
 fn summarize(text: &str, keep: usize) -> Vec<usize> {
-    let sents = sentences(text);
+    let mut markdown = MarkdownFilter;
+    let mut fences = CodeFenceFilter::default();
+    let mut all = All(vec![&mut markdown as &mut dyn LineFilter, &mut fences]);
+    summarize_with(text, keep, &mut all)
+}
+
+fn summarize_with(text: &str, keep: usize, filter: &mut dyn LineFilter) -> Vec<usize> {
+    let sents = sentences(text, filter);
     if sents.is_empty() {
         return Vec::new();
     }
@@ -213,7 +307,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .nth(2)
         .and_then(|k| k.parse().ok())
         .unwrap_or(3);
-    let sents = sentences(&text);
+    let mut markdown = MarkdownFilter;
+    let mut fences = CodeFenceFilter::default();
+    let mut all = All(vec![&mut markdown as &mut dyn LineFilter, &mut fences]);
+    let sents = sentences(&text, &mut all);
     println!("sentences: {}", sents.len());
     for i in summarize(&text, keep) {
         println!("  [{i}] {}", sents[i]);
@@ -232,7 +329,7 @@ mod tests {
         assert_eq!(picked.len(), 3);
         assert!(picked.windows(2).all(|w| w[0] < w[1]), "sorted and unique");
         assert_eq!(picked[0], 0, "opening sentence leads the summary");
-        assert_eq!(summarize(text, 100).len(), sentences(text).len());
+        assert_eq!(summarize(text, 100).len(), sentences(text, &mut MarkdownFilter).len());
         assert!(summarize(text, 1).starts_with(&[0]));
     }
 
@@ -241,6 +338,43 @@ mod tests {
         // Both sentences hold top keywords (equal distance salience); only
         // the position term breaks the tie toward the document opening.
         assert_eq!(summarize("Maze alpha. Maze beta.", 1), vec![0]);
+    }
+
+    #[test]
+    fn filters_compose_over_markdown() {
+        let text = "# Title\nProse with a period.\n- Docs: <https://example.com/>\n| a | b |\nMore prose here.";
+        assert_eq!(
+            sentences(text, &mut MarkdownFilter),
+            vec!["Prose with a period.", "More prose here."]
+        );
+        // Stateful style alone: fenced blocks vanish including their content.
+        let fenced = "Before.\n```bash\ncargo run --release\n```\nAfter.";
+        assert_eq!(
+            sentences(fenced, &mut CodeFenceFilter::default()),
+            vec!["Before.", "After."]
+        );
+        // MarkdownFilter alone rejects the ``` fence lines, but composing
+        // must still feed them to the stateful fence style: the code inside
+        // the block has to vanish too.
+        let fenced = "Before.\n```bash\ncargo run --release\n```\nAfter.";
+        let mut markdown = MarkdownFilter;
+        let mut fences = CodeFenceFilter::default();
+        let mut all = All(vec![&mut markdown as &mut dyn LineFilter, &mut fences]);
+        assert_eq!(sentences(fenced, &mut all), vec!["Before.", "After."]);
+        // A custom style composed with the defaults: all must keep a line.
+        struct Ban(&'static str);
+        impl LineFilter for Ban {
+            fn keep(&mut self, line: &str) -> bool {
+                !line.contains(self.0)
+            }
+        }
+        let mut markdown = MarkdownFilter;
+        let mut ban = Ban("More");
+        let mut all = All(vec![&mut markdown as &mut dyn LineFilter, &mut ban]);
+        assert_eq!(
+            sentences(text, &mut all),
+            vec!["Prose with a period."]
+        );
     }
 
     #[test]
