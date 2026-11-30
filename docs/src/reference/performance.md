@@ -1,6 +1,6 @@
 # Performance Results
 
-The current release sweep was run on 2026-11-26 on an AMD Ryzen AI 9 HX 370
+The current release sweep was run on 2026-11-28 on an AMD Ryzen AI 9 HX 370
 (x86-64 Linux, rustc 1.100.0). Solver comparisons were pinned to logical CPU 2.
 The transformer used runtime-selected AVX2; no target-feature flags were set.
 
@@ -88,35 +88,17 @@ there. Unreachable cells retain infinite distance.
 
 Median µs per solve, five rotated calibrated batches on CPU 2, seed 1 for backtrackers
 (`taskset -c 2 cargo run --release --example bfs_compare -- --sizes 32,64 --runs 5`,
-run on 2026-11-28). All six boards matched the queue BFS reference route.
+run on 2026-11-28 with `KintaliIndex` reuse across legs). All six boards matched the
+queue BFS reference route.
 
 | Side | Board | Kintali | GH scan base | Queue BFS | Model |
 |---:|---|---:|---:|---:|---:|
-| 32 | Open | 1,592.978 | 22.279 | 4.546 | 0.042 |
-| 32 | Single-goal backtracker | 799.020 | 6.049 | 1.579 | 1.558 |
-| 32 | Four-goal backtracker | 3,122.549 | 24.077 | 3.281 | 2.862 |
-| 64 | Open | 7,618.473 | 115.664 | 16.926 | 0.103 |
-| 64 | Single-goal backtracker | 4,008.890 | 28.193 | 6.317 | 6.790 |
-| 64 | Four-goal backtracker | 15,109.378 | 150.171 | 24.021 | 21.607 |
-
-Single-batch sweep across sides 16 through 128 on CPU 2
-(`taskset -c 2 cargo run --release --example bfs_compare -- --sizes 16,32,64,128 --runs 1`,
-µs per solve, seed 1 for backtrackers):
-
-| Side | Board | Kintali | GH scan base | Wall-skipping | Dense transformer | Queue BFS | Model |
-|---:|---|---:|---:|---:|---:|---:|---:|
-| 16 | Open | 584.009 | 6.345 | 28.817 | 28.833 | 1.615 | 0.036 |
-| 16 | Single-goal backtracker | 222.422 | 1.953 | 18.779 | 44.050 | 0.637 | 0.710 |
-| 16 | Four-goal backtracker | 871.305 | 7.351 | 27.273 | 63.641 | 1.380 | 1.216 |
-| 32 | Open | 2,457.234 | 30.874 | 221.203 | 222.418 | 6.313 | 0.057 |
-| 32 | Single-goal backtracker | 896.778 | 7.160 | 200.398 | 493.854 | 2.276 | 2.216 |
-| 32 | Four-goal backtracker | 3,106.279 | 24.743 | 274.532 | 634.413 | 3.364 | 3.269 |
-| 64 | Open | 8,715.507 | 117.515 | 1,246.741 | 1,264.360 | 17.075 | 0.090 |
-| 64 | Single-goal backtracker | 3,709.720 | 27.847 | 2,423.672 | 5,219.272 | 6.370 | 6.650 |
-| 64 | Four-goal backtracker | 14,688.600 | 147.681 | 7,333.189 | 16,097.498 | 23.839 | 20.963 |
-| 128 | Open | 44,459.187 | 778.427 | 10,351.961 | 10,652.444 | 81.479 | 0.182 |
-| 128 | Single-goal backtracker | 23,846.916 | 247.938 | 39,856.530 | 87,270.248 | 46.329 | 28.979 |
-| 128 | Four-goal backtracker | 95,262.522 | 1,227.158 | 54,244.046 | 120,450.419 | 80.466 | 60.165 |
+| 32 | Open | 1,278.562 | 21.880 | 4.437 | 0.047 |
+| 32 | Single-goal backtracker | 566.013 | 6.128 | 1.590 | 1.570 |
+| 32 | Four-goal backtracker | 687.208 | 24.542 | 3.332 | 2.738 |
+| 64 | Open | 7,913.610 | 116.748 | 17.340 | 0.107 |
+| 64 | Single-goal backtracker | 2,485.911 | 28.421 | 6.445 | 6.919 |
+| 64 | Four-goal backtracker | 3,085.528 | 147.378 | 24.255 | 20.695 |
 
 The useful idea is to separate distance computation from deterministic readout:
 a tight edge advances exactly one BFS level here. `Model` already uses that
@@ -124,54 +106,56 @@ condition to resolve tied meeting paths without building a full source tree.
 The transformer records the first eligible downhill slot at wave arrival; a
 separate tree pass would duplicate that decision and would not reduce layer
 count. On unit-edge grids, the full weighted hierarchy carries substantial
-constant-factor overhead compared to BFS and `gh_scan_base`, though by 128×128
-single-goal backtrackers it is already faster than both transformer baselines.
+constant-factor overhead compared to BFS and `gh_scan_base`, though with
+`KintaliIndex` reuse it overtakes both transformer baselines by 64×64 on
+backtrackers and even on 1024×1024 open squares.
 
 ### Shared sweep results
 
-This earlier 16–1024 sweep predates the seventh (`gh_scan_base`) and eighth (`kintali`) methods.
+Full release sweep across all eight methods (`taskset -c 2 cargo run --release --example bfs_compare -- --sizes all --runs 1`, run on 2026-11-28).
 
-Times are microseconds per complete solve, including packing but excluding maze and
-solver construction. Each entry is one calibrated batch, not a multi-run median.
-Both backtracker workloads use seed 1. Routes were checked against queue BFS
-outside the timer; single-target A* and bidirectional BFS may return a different
-valid shortest path. Steps count edges, including revisits between goals.
+Times are microseconds per complete solve, including packing and `KintaliIndex`
+preparation but excluding maze and solver construction. Each entry is one
+calibrated batch, not a multi-run median. Both backtracker workloads use seed 1.
+Routes were checked against queue BFS outside the timer; single-target A* and
+bidirectional BFS may return a different valid shortest path. Steps count edges,
+including revisits between goals.
 
 #### Open square
 
-| Side | Steps | Model | Queue BFS | Bidirectional BFS | A* | Dense transformer | Wall-skipping |
-|---:|---:|---:|---:|---:|---:|---:|---:|
-| 16 | 30 | 0.039 | 1.632 | 1.898 | 4.481 | 28.763 | 28.567 |
-| 32 | 62 | 0.073 | 6.368 | 7.322 | 23.533 | 227.660 | 224.287 |
-| 64 | 126 | 0.097 | 17.208 | 23.148 | 77.669 | 1,307.512 | 1,325.268 |
-| 128 | 254 | 0.166 | 87.903 | 100.850 | 435.314 | 11,382.220 | 11,173.969 |
-| 256 | 510 | 0.282 | 401.974 | 561.051 | 2,026.624 | 94,167.213 | 106,153.158 |
-| 512 | 1,022 | 0.549 | 3,280.320 | 5,590.026 | 9,215.665 | 786,307.056 | 762,554.075 |
-| 1024 | 2,046 | 1.157 | 24,449.130 | 25,450.173 | 43,252.260 | 7,941,636.250 | 7,675,718.618 |
+| Side | Steps | Model | Queue BFS | Bidirectional BFS | A* | Dense transformer | Wall-skipping | GH scan base | Kintali |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 16 | 30 | 0.038 | 1.633 | 1.915 | 4.546 | 28.837 | 28.871 | 6.325 | 467.151 |
+| 32 | 62 | 0.066 | 6.238 | 7.268 | 20.816 | 225.781 | 226.044 | 30.607 | 2,298.728 |
+| 64 | 126 | 0.095 | 17.040 | 20.976 | 75.968 | 1,265.314 | 1,265.924 | 114.293 | 9,072.968 |
+| 128 | 254 | 0.199 | 78.431 | 98.512 | 419.263 | 10,845.320 | 10,440.038 | 769.950 | 36,878.735 |
+| 256 | 510 | 0.339 | 421.942 | 418.382 | 1,947.054 | 87,206.505 | 85,206.906 | 7,838.046 | 220,471.375 |
+| 512 | 1,022 | 0.677 | 2,887.602 | 4,502.710 | 9,157.026 | 808,503.825 | 742,859.939 | 51,524.591 | 936,152.064 |
+| 1024 | 2,046 | 1.282 | 23,279.305 | 21,154.147 | 40,249.690 | 7,410,883.558 | 7,013,421.602 | 446,745.632 | 4,269,306.314 |
 
 #### Single-goal backtracker
 
-| Side | Steps | Model | Queue BFS | Bidirectional BFS | A* | Dense transformer | Wall-skipping |
-|---:|---:|---:|---:|---:|---:|---:|---:|
-| 16 | 48 | 0.691 | 0.715 | 0.678 | 1.092 | 44.666 | 18.962 |
-| 32 | 148 | 2.095 | 1.998 | 2.222 | 3.340 | 435.334 | 175.789 |
-| 64 | 532 | 6.731 | 6.213 | 7.512 | 13.028 | 5,426.768 | 2,482.206 |
-| 128 | 2,128 | 30.221 | 48.705 | 40.739 | 118.905 | 93,024.423 | 41,215.949 |
-| 256 | 8,192 | 264.464 | 345.443 | 344.078 | 464.817 | 1,462,386.599 | 665,285.128 |
-| 512 | 16,168 | 604.002 | 666.642 | 955.421 | 859.096 | 12,876,648.949 | 5,723,830.578 |
-| 1024 | 68,176 | 13,149.515 | 16,511.088 | 18,496.633 | 23,624.208 | 266,718,459.321 | 122,528,564.667 |
+| Side | Steps | Model | Queue BFS | Bidirectional BFS | A* | Dense transformer | Wall-skipping | GH scan base | Kintali |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 16 | 48 | 0.670 | 0.632 | 0.700 | 1.075 | 43.843 | 18.756 | 1.893 | 143.812 |
+| 32 | 148 | 2.211 | 2.214 | 2.543 | 3.820 | 513.511 | 203.447 | 7.103 | 644.940 |
+| 64 | 532 | 6.754 | 6.309 | 7.458 | 12.277 | 5,349.628 | 2,442.795 | 28.055 | 2,500.063 |
+| 128 | 2,128 | 29.586 | 46.397 | 38.467 | 113.440 | 88,096.749 | 40,455.540 | 252.830 | 12,948.725 |
+| 256 | 8,192 | 233.722 | 334.646 | 306.869 | 434.204 | 1,403,825.099 | 642,559.326 | 2,867.656 | 66,062.262 |
+| 512 | 16,168 | 597.651 | 664.781 | 886.710 | 806.028 | 12,156,106.945 | 5,502,014.526 | 17,275.635 | 344,752.094 |
+| 1024 | 68,176 | 15,730.183 | 20,897.063 | 20,543.398 | 25,347.446 | 249,772,432.565 | 112,660,318.752 | 84,467.951 | 1,730,381.611 |
 
 #### Four-goal backtracker
 
-| Side | Steps | Model | Queue BFS | Bidirectional BFS | A* | Dense transformer | Wall-skipping |
-|---:|---:|---:|---:|---:|---:|---:|---:|
-| 16 | 68 | 1.214 | 1.382 | 4.873 | 7.444 | 63.590 | 28.154 |
-| 32 | 252 | 2.924 | 3.345 | 13.953 | 23.107 | 661.798 | 281.913 |
-| 64 | 1,584 | 21.743 | 23.895 | 88.918 | 245.904 | 16,758.383 | 7,521.498 |
-| 128 | 2,900 | 68.672 | 82.145 | 420.596 | 1,099.361 | 128,927.558 | 56,802.759 |
-| 256 | 14,164 | 999.948 | 1,071.563 | 3,726.544 | 6,431.468 | 2,571,848.050 | 1,189,108.491 |
-| 512 | 55,516 | 8,807.186 | 10,161.314 | 35,800.602 | 54,139.419 | 46,273,408.889 | 19,363,435.728 |
-| 1024 | 153,472 | 54,000.274 | 60,504.720 | 152,988.793 | 281,185.963 | 582,752,915.445 | 260,246,040.361 |
+| Side | Steps | Model | Queue BFS | Bidirectional BFS | A* | Dense transformer | Wall-skipping | GH scan base | Kintali |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 16 | 68 | 1.170 | 1.405 | 4.794 | 6.925 | 63.454 | 27.020 | 7.303 | 161.869 |
+| 32 | 252 | 3.127 | 3.534 | 14.564 | 21.974 | 640.984 | 275.085 | 24.160 | 663.112 |
+| 64 | 1,584 | 20.148 | 23.794 | 85.750 | 233.554 | 16,128.704 | 7,378.001 | 144.556 | 2,953.232 |
+| 128 | 2,900 | 58.318 | 79.085 | 396.337 | 1,030.717 | 119,875.587 | 53,968.816 | 1,180.694 | 15,435.059 |
+| 256 | 14,164 | 923.088 | 1,059.140 | 3,531.605 | 5,737.818 | 2,439,112.698 | 1,124,660.046 | 8,522.392 | 94,200.385 |
+| 512 | 55,516 | 5,475.329 | 6,624.761 | 30,958.062 | 36,812.694 | 42,960,953.436 | 19,364,979.386 | 48,381.619 | 502,943.175 |
+| 1024 | 153,472 | 45,947.371 | 60,083.302 | 156,569.615 | 264,730.362 | 681,362,934.314 | 246,119,053.313 | 323,283.946 | 2,282,500.667 |
 
 ### Why weight layout matters
 

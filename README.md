@@ -47,10 +47,10 @@ with `scripts/local-ci.sh` — see
 | `transformer` | Numerical transformer reference (1,472 fixed weights) |
 | `wall_skipping` | Skips over runs of straight walls |
 | `gh_scan_base` | Scan-based baseline |
+| `kintali` | Deterministic weighted SSSP (Kintali) |
 
-The HTTP API accepts the method as `?solver=`; the web UI offers the same
-seven. The `bfs_compare` benchmark example also includes an eighth method,
-`kintali`, running `WeightedGraph::shortest_paths_kintali`.
+The HTTP API accepts the method as `?solver=`; the web UI and `bfs_compare`
+benchmark offer the same eight.
 
 ## Development
 

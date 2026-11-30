@@ -3,7 +3,7 @@ title: "Maze Search with a Fixed-Weight Transformer: From Attention Layers to Cl
 author: [Alexander Bokovoy, ab@vda.li]
 date: November 2026
 abstract: |
-  What work does a transformer do when it finds a shortest path? We construct a graph transformer in which each cell reads its neighbours through attention, records a direction with a ReLU block, and passes reachability one edge per layer. Its 1,472 fixed parameters require no training and do not depend on maze size. We compare three ways to obtain the same route: evaluate every cell, omit updates to walls whose values are known, or replace numerical layers with graph search. On a 1024×1024 four-goal backtracker, one complete solve took 583 s with dense layers, 260 s with wall updates omitted, and 54 ms with the classical implementation. Skipping walls reduces work per layer; frontier search avoids rescanning traversable cells that have no new information.
+  What work does a transformer do when it finds a shortest path? We construct a graph transformer in which each cell reads its neighbours through attention, records a direction with a ReLU block, and passes reachability one edge per layer. Its 1,472 fixed parameters require no training and do not depend on maze size. We compare ways to obtain the same route: evaluate every cell, omit updates to walls whose values are known, run deterministic weighted single-source shortest-path algorithms, or replace numerical layers with frontier graph search. On a 1024×1024 four-goal backtracker, one complete solve took 681 s with dense layers, 246 s with wall updates omitted, 2.28 s with Kintali's deterministic weighted SSSP hierarchy, and 46 ms with the classical implementation. Skipping walls reduces work per layer; frontier search avoids rescanning traversable cells that have no new information.
 references:
   moore59: "E. F. Moore. The shortest path through a maze. In *Proc. International Symposium on the Theory of Switching*, Harvard University Press, 1959."
   pohl71: "I. Pohl. Bi-directional search. *Machine Intelligence* 6:127–140, 1971."
@@ -59,48 +59,48 @@ Figure: A backtracker has a unique route between two cells; an open square can h
 
 ## Comparing the implementations
 
-**A shared sweep.** We ran six methods on the same open squares, seed-1 recursive backtrackers [@buck15], and those backtrackers with three added goals. Sides doubled from 16 to 1024: 21 boards and 126 timings. The release build ran on an AMD Ryzen AI 9 HX 370 under Linux, pinned to logical CPU 2, with runtime-selected AVX2. Each timing is one calibrated batch, not a median of repeated samples. The first solve sets the repeat count for a target of 10 ms and counts toward the batch; slow solves run once. Timings include packing and path construction, but exclude maze and solver construction and route checking.
+**A shared sweep.** We ran eight methods on the same open squares, seed-1 recursive backtrackers [@buck15], and those backtrackers with three added goals. Sides doubled from 16 to 1024: 21 boards and 168 timings. The release build ran on an AMD Ryzen AI 9 HX 370 under Linux, pinned to logical CPU 2, with runtime-selected AVX2. Each timing is one calibrated batch, not a median of repeated samples. The first solve sets the repeat count for a target of 10 ms and counts toward the batch; slow solves run once. Timings include packing, `KintaliIndex` preparation, and path construction, but exclude maze and solver construction and route checking.
 
-Slot-ordered queue BFS supplies the reference route, stopping at the nearest unvisited goal on each leg. Both transformers and `Model::solve` must match it exactly. The other baselines, bidirectional BFS and Manhattan A* [@hart68], may choose a different shortest path on single-goal boards; we check endpoints, edges, traversability and shortest length. On the four-goal trees they search each remaining target, choose the shortest leg with ties broken by slot order, and must match the full reference route. Target selection is timed, not supplied by the reference.
+Slot-ordered queue BFS supplies the reference route, stopping at the nearest unvisited goal on each leg. Both transformers, `Model::solve`, the scan base case, and Kintali's solver must match it exactly. The other baselines, bidirectional BFS and Manhattan A* [@hart68], may choose a different shortest path on single-goal boards; we check endpoints, edges, traversability and shortest length. On the four-goal trees they search each remaining target, choose the shortest leg with ties broken by slot order, and must match the full reference route. Target selection is timed, not supplied by the reference.
 
 Table: Numerical solve times on four-goal backtrackers, in seconds. Edges count the entire route, including revisits. {#tab:numerical}
 
 | Side | Edges | Dense | Wall-skipping |
 |-----:|------:|------:|--------------:|
-| 16 | 68 | 0.000064 | 0.000028 |
-| 32 | 252 | 0.000662 | 0.000282 |
-| 64 | 1,584 | 0.0168 | 0.00752 |
-| 128 | 2,900 | 0.129 | 0.0568 |
-| 256 | 14,164 | 2.57 | 1.19 |
-| 512 | 55,516 | 46.3 | 19.4 |
-| 1024 | 153,472 | 582.8 | 260.2 |
+| 16 | 68 | 0.000063 | 0.000027 |
+| 32 | 252 | 0.000641 | 0.000275 |
+| 64 | 1,584 | 0.0161 | 0.00738 |
+| 128 | 2,900 | 0.120 | 0.0540 |
+| 256 | 14,164 | 2.44 | 1.12 |
+| 512 | 55,516 | 43.0 | 19.4 |
+| 1024 | 153,472 | 681.4 | 246.1 |
 
-Wall skipping cut the numerical solve time by more than half at every size on these four-goal boards, without changing a pointer choice. The open square provides a control: there are no wall updates to omit. At 1024² the dense and wall-skipping solves took 7.94 and 7.68 s for 2,046 edges. On the single-goal backtracker of the same size, the route was 68,176 edges and the times were 266.7 and 122.5 s. Token count alone does not predict solve time: the longer corridor requires more synchronous layers.
+Wall skipping cut the numerical solve time by more than half at every size on these four-goal boards, without changing a pointer choice. The open square provides a control: there are no wall updates to omit. At 1024² the dense and wall-skipping solves took 7.41 and 7.01 s for 2,046 edges. On the single-goal backtracker of the same size, the route was 68,176 edges and the times were 249.8 and 112.7 s. Token count alone does not predict solve time: the longer corridor requires more synchronous layers.
 
 Table: Classical methods on the same 1024² boards, in milliseconds. “Model” denotes the classical path-only implementation. {#tab:classic}
 
 | Board | Model | Queue BFS | Bidir. BFS | A* |
 |-------|------:|----------:|-----------:|---:|
-| Open | 0.00116 | 24.45 | 25.45 | 43.25 |
-| Backtracker | 13.15 | 16.51 | 18.50 | 23.62 |
-| Four goals | 54.00 | 60.50 | 152.99 | 281.19 |
+| Open | 0.00128 | 23.28 | 21.15 | 40.25 |
+| Backtracker | 15.73 | 20.90 | 20.54 | 25.35 |
+| Four goals | 45.95 | 60.08 | 156.57 | 264.73 |
 
-The open-square result measures direct geometric path construction, not faster frontier expansion. On the four-goal board even ordinary queue BFS takes only 60.5 ms: it visits a frontier instead of evaluating every traversable cell at every distance. Its comparison with A* and bidirectional BFS includes the latter methods' separate searches for candidate targets. It is not a comparison of single-target search kernels alone.
+The open-square result measures direct geometric path construction, not faster frontier expansion. On the four-goal board even ordinary queue BFS takes only 60.1 ms: it visits a frontier instead of evaluating every traversable cell at every distance. Its comparison with A* and bidirectional BFS includes the latter methods' separate searches for candidate targets. It is not a comparison of single-target search kernels alone.
 
 **What if we compute every distance before choosing a path?** Gholami and Hajiaghayi [@gh26] solve a different problem: given an undirected graph with nonnegative edge lengths, return distances and a shortest-path tree from one source to every reachable vertex. At every maze size we support, Algorithm 8 selects its scan-based Dijkstra base case (lines 3–6), not its randomized hierarchy. For each leg we run the scan to completion, then construct the tree by following *tight* edges: on a unit-edge maze these go from distance *k* to distance *k* + 1. Visiting them in queue and neighbour-slot order selects the same nearest goal and path as our reference BFS.
 
-Table: Separate seven-method experiment. Selected median times in µs per complete solve, five rotated calibrated batches per board on CPU 2; backtracker seed 1. {#tab:scan}
+Table: Separate eight-method five-run experiment. Selected median times in µs per complete solve, five rotated calibrated batches per board on CPU 2; backtracker seed 1. {#tab:scan}
 
-| Side | Board | Scan base case | Queue BFS | Model |
-|-----:|-------|---------------:|----------:|------:|
-| 32 | Open | 26.955 | 4.740 | 0.045 |
-| 32 | Backtracker | 6.179 | 1.634 | 1.634 |
-| 32 | Four goals | 25.043 | 3.468 | 2.972 |
-| 64 | Open | 119.494 | 17.663 | 0.105 |
-| 64 | Backtracker | 28.949 | 6.462 | 6.982 |
-| 64 | Four goals | 156.231 | 25.144 | 22.698 |
+| Side | Board | Kintali | Scan base case | Queue BFS | Model |
+|-----:|-------|--------:|---------------:|----------:|------:|
+| 32 | Open | 1,278.562 | 21.880 | 4.437 | 0.047 |
+| 32 | Backtracker | 566.013 | 6.128 | 1.590 | 1.570 |
+| 32 | Four goals | 687.208 | 24.542 | 3.332 | 2.738 |
+| 64 | Open | 7,913.610 | 116.748 | 17.340 | 0.107 |
+| 64 | Backtracker | 2,485.911 | 28.421 | 6.445 | 6.919 |
+| 64 | Four goals | 3,085.528 | 147.378 | 24.255 | 20.695 |
 
-The scan base case returned the reference route on all six boards and took 3.8–7.2 times as long as queue BFS (ratios of per-board medians). These measurements do not test the weighted hierarchy. The tight-edge criterion is useful here, but neither solver needs a separate tree pass: the classical model already follows consecutive BFS levels to resolve tied prefixes, and the transformer records the first eligible downhill slot when the wave arrives. Reconstructing a full tree afterward would not eliminate a single propagation layer.
+The scan base case returned the reference route on all six boards and took 3.9–7.4 times as long as queue BFS (ratios of per-board medians). These scan timings do not test the weighted hierarchy; the Kintali column tests the full deterministic weighted hierarchy discussed below. The tight-edge criterion is useful here, but neither maze solver needs a separate tree pass: the classical model already follows consecutive BFS levels to resolve tied prefixes, and the transformer records the first eligible downhill slot when the wave arrives. Reconstructing a full tree afterward would not eliminate a single propagation layer.
 
 **What if we lower the cutoff?** In a separate experiment we set both the base-case cutoff and the separator size to eight, retaining the sampling rule of Algorithm 5 [@gh26]. The unit-edge implementation partitions each source component into connected cells around pivots. It builds inward and outward states for travel within a cell and uses macro edges to cross between cells. With only one positive weight scale, it processes states in integer distance order, respecting zero-length transitions within each distance. Both full-source methods rebuild their distance map and recover the route on each leg; queue BFS can stop when it finds the next goal.
 
@@ -141,7 +141,23 @@ Table: Full shortest-path tree, µs. Scan and Heap use the original graph. Off a
 
 Both weighted experiments used the same 12 graphs (three seeds per size), on CPU 2 with GCC 16.2.1 at `-O3`. Each entry is the median of three graph-specific medians, each over nine source queries with rotated method order and calibrated batches. All 81 above-threshold trials accepted the first draw; the median fraction of edges removed at each size was 49.5–49.9%. At 65 vertices both naming modes take the same terminal branch, so their timing difference is not a sampling effect. Full-source distances matched Floyd–Warshall, and each predecessor edge realized its reported distance.
 
-**Can pivot certification be deterministic?** Kintali [@kintali26] derandomizes the pivot-route certification step in Gholami and Hajiaghayi, replacing sampled requests and randomized distance estimation with deterministic batches and a sparse support graph. The result is exact single-source distances and a shortest-path tree for undirected graphs with nonnegative real weights, in worst-case *O(m + n(1 + log log log(n + 16)))* time in the comparison–addition model. It is a theoretical improvement to the same general SSSP framework, not a benchmarked solver here: our dense-graph experiment measures the earlier randomized certificate implementation followed by Dijkstra, and does not implement Kintali’s deterministic router or full algorithm.
+**Can pivot certification be deterministic?** Kintali [@kintali26] derandomizes the pivot-route certification step in Gholami and Hajiaghayi, replacing sampled requests and randomized distance estimation with deterministic batches and a sparse support graph. The result is exact single-source distances and a shortest-path tree for undirected graphs with nonnegative real weights, in worst-case *O(m + n(1 + log log log(n + 16)))* time in the comparison–addition model.
+
+We implemented Kintali's full deterministic pipeline in Rust (`WeightedGraph::shortest_paths_kintali` and the reusable `KintaliIndex`), including zero-edge contraction, MST chord pruning, owner decomposition with practical bound max(2, ⌈log₂(*N* + 2)⌉), deterministic quotient bands and padded-partition LCA trees cached across unchanged batches, deterministic sparse-batch pivot-route certification, radial auxiliary owner coordinates, the outer state graph with base-16 near-edge shells and macro-anchored threshold joins, and tight-edge tree recovery. Preparing `KintaliIndex` once per maze lets multi-goal solves reuse the source-independent hierarchy across all legs.
+
+Table: Deterministic Kintali SSSP (`KintaliIndex`) in the eight-method 16–1024 sweep on CPU 2 (single calibrated batch, in milliseconds; seed 1 for backtrackers). {#tab:kintali}
+
+| Side | Open (ms) | Backtracker (ms) | Four goals (ms) |
+|-----:|----------:|-----------------:|----------------:|
+| 16 | 0.467 | 0.144 | 0.162 |
+| 32 | 2.299 | 0.645 | 0.663 |
+| 64 | 9.073 | 2.500 | 2.953 |
+| 128 | 36.88 | 12.95 | 15.44 |
+| 256 | 220.5 | 66.06 | 94.20 |
+| 512 | 936.2 | 344.8 | 502.9 |
+| 1024 | 4,269.3 | 1,730.4 | 2,282.5 |
+
+Every solve matched the queue BFS reference route. On unit-edge grids, the full deterministic weighted hierarchy still carries much higher constant-factor overhead than queue BFS or `gh_scan_base` (which took 446.7, 84.5 and 323.3 ms on the three 1024² boards), because it constructs quotient bands, padded partitions, route certificates, and an expanded state graph. Compared to synchronous layer evaluation, however, `KintaliIndex` scales far better with path length: on the 1024² four-goal backtracker it finishes in 2.28 s versus 246.1 s for wall-skipping and 681.4 s for the dense transformer, and even on the 1024² open square (4.27 s) it beats both transformers (7.01 and 7.41 s). The dense-graph experiment in Table @tab:weightedtree remains the earlier randomized certificate prototype followed by Dijkstra.
 
 **What if we need only one route?** The fixed-weight transformer and production `Model` accept neither these degrees nor these edge weights. We transferred the classical model's *routing rule*, not its BFS implementation: run Dijkstra from the goal until it settles the start, then take the first neighbour in slot order satisfying d(x) = w(x,y) + d(y). Positive weights ensure that every such neighbour already has its final distance and that the walk terminates. This avoids constructing the full tree. Forward heap Dijkstra instead stops at the goal and reconstructs its parent chain; it need not select the same tied route.
 
@@ -158,7 +174,7 @@ All methods answered the same 108 source–goal queries, with at least 5 ms per 
 
 ## Scope and implications
 
-The transformer demonstrates exact search with hand-set weights, not learning or generalization from training data. It assumes local graph connectivity, bounded degree and a supplied slot order. All experiments use one CPU. The six-method maze sweep uses one backtracker seed and one calibrated sample per method and board; the seven-method comparison uses the same seed. The lowered-cutoff and dense weighted experiments vary seeds. Small timing differences do not establish a reliable ranking. Backtrackers are trees, so their single-goal timings do not measure the cost of resolving competing shortest prefixes in cyclic mazes. The weighted prototype tests single-goal routes on one synthetic weight distribution, not numerical transformer layers. Neither these measurements nor the fixed parameter count establishes a performance bound on other hardware.
+The transformer demonstrates exact search with hand-set weights, not learning or generalization from training data. It assumes local graph connectivity, bounded degree and a supplied slot order. All experiments use one CPU. The eight-method maze sweep uses one backtracker seed and one calibrated sample per method and board; the five-run 32²/64² comparison uses the same seed. The lowered-cutoff and dense weighted experiments vary seeds. Small timing differences do not establish a reliable ranking. Backtrackers are trees, so their single-goal timings do not measure the cost of resolving competing shortest prefixes in cyclic mazes. The weighted prototype tests single-goal routes on one synthetic weight distribution, not numerical transformer layers. Neither these measurements nor the fixed parameter count establishes a performance bound on other hardware.
 
 The useful distinction is between the information a path needs and the work an implementation performs to obtain it. Attention and a threshold block suffice to propagate distance one edge at a time and leave a readable route. When those numerical layers are the object of study, vectorizing across cells makes them cheaper without changing the computation. When the route is the object of study, a frontier carries the same new information without touching every token, and sometimes geometry supplies the answer without a frontier at all.
 
