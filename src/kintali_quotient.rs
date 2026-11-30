@@ -43,10 +43,58 @@ pub(crate) enum PairProjection {
     Projected { band: usize, u: usize, v: usize },
 }
 
+#[cfg(test)]
 #[derive(Clone, Debug)]
 pub(crate) struct QuotientBands {
     pub(crate) bands: Vec<QuotientBand>,
     pub(crate) projections: Vec<PairProjection>,
+}
+
+pub(crate) struct QuotientIndex {
+    vertex_count: usize,
+    component: Vec<usize>,
+    lca: MergeLca,
+    merge_weight: Vec<u128>,
+    anchors: Vec<u128>,
+    pub(crate) bands: Vec<QuotientBand>,
+    band_local: Vec<Vec<usize>>,
+}
+
+impl QuotientIndex {
+    pub(crate) fn project(
+        &self,
+        x: usize,
+        y: usize,
+        pair_index: usize,
+    ) -> Result<PairProjection, QuotientError> {
+        if x >= self.vertex_count {
+            return Err(QuotientError::InvalidEndpoint {
+                edge: pair_index,
+                vertex: x,
+            });
+        }
+        if y >= self.vertex_count {
+            return Err(QuotientError::InvalidEndpoint {
+                edge: pair_index,
+                vertex: y,
+            });
+        }
+        if x == y {
+            return Ok(PairProjection::Identity);
+        }
+        if self.component[x] != self.component[y] {
+            return Ok(PairProjection::Disconnected);
+        }
+        let w = self.merge_weight[self.lca.lca(x, y)];
+        let band = self.anchors.partition_point(|&a| a <= w).saturating_sub(1);
+        let u = self.band_local[band][x];
+        let v = self.band_local[band][y];
+        if u != usize::MAX && v != usize::MAX {
+            Ok(PairProjection::Projected { band, u, v })
+        } else {
+            Ok(PairProjection::Disconnected)
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -169,12 +217,11 @@ impl MergeLca {
     }
 }
 
-/// Builds minimum-spanning-forest bottleneck bands and projects endpoint pairs.
-pub(crate) fn build_quotients(
+/// Builds minimum-spanning-forest bottleneck bands as a reusable projection index.
+pub(crate) fn build_quotient_index(
     vertex_count: usize,
     edges: &[(usize, usize, u128)],
-    pairs: &[(usize, usize)],
-) -> Result<QuotientBands, QuotientError> {
+) -> Result<QuotientIndex, QuotientError> {
     let mut sorted = Vec::with_capacity(edges.len());
     for (id, &(u, v, weight)) in edges.iter().enumerate() {
         if u >= vertex_count {
@@ -225,8 +272,10 @@ pub(crate) fn build_quotients(
     children.truncate(next_node);
     merge_weight.truncate(next_node);
     let mut roots = Vec::new();
-    for v in 0..vertex_count {
+    let mut component = vec![0; vertex_count];
+    for (v, slot) in component.iter_mut().enumerate() {
         let r = dsu.find(v);
+        *slot = r;
         if label[r] != usize::MAX {
             roots.push(label[r]);
             label[r] = usize::MAX;
@@ -247,28 +296,10 @@ pub(crate) fn build_quotients(
         }
     }
     let mut bands = Vec::with_capacity(anchors.len());
+    let mut band_local = Vec::with_capacity(anchors.len());
     let mut forest_cursor = 0;
-    let mut projections = vec![PairProjection::Disconnected; pairs.len()];
-    let mut by_band = vec![Vec::<(usize, usize, usize)>::new(); anchors.len()];
     let mut connected = Dsu::new(vertex_count);
-    for (i, &(x, y)) in pairs.iter().enumerate() {
-        if x >= vertex_count {
-            return Err(QuotientError::InvalidEndpoint { edge: i, vertex: x });
-        }
-        if y >= vertex_count {
-            return Err(QuotientError::InvalidEndpoint { edge: i, vertex: y });
-        }
-        if x == y {
-            projections[i] = PairProjection::Identity;
-            continue;
-        }
-        if dsu.find(x) == dsu.find(y) {
-            let w = merge_weight[lca.lca(x, y)];
-            let band = anchors.partition_point(|&a| a <= w).saturating_sub(1);
-            by_band[band].push((i, x, y));
-        }
-    }
-    for (band_id, &anchor) in anchors.iter().enumerate() {
+    for &anchor in &anchors {
         let cutoff = anchor / lower_scale;
         while forest_cursor < forest.len() && forest[forest_cursor].weight < cutoff {
             connected.union(forest[forest_cursor].u, forest[forest_cursor].v);
@@ -312,24 +343,44 @@ pub(crate) fn build_quotients(
                 });
             }
         }
-        for &(pair_id, x, y) in &by_band[band_id] {
-            let u = local[connected.find(x)];
-            let v = local[connected.find(y)];
-            if u != usize::MAX && v != usize::MAX {
-                projections[pair_id] = PairProjection::Projected {
-                    band: band_id,
-                    u,
-                    v,
-                };
-            }
+        let mut vertex_to_local = vec![usize::MAX; vertex_count];
+        for (v, slot) in vertex_to_local.iter_mut().enumerate() {
+            *slot = local[connected.find(v)];
         }
+        band_local.push(vertex_to_local);
         bands.push(QuotientBand {
             anchor,
             vertices: component_roots.len(),
             edges: output_edges,
         });
     }
-    Ok(QuotientBands { bands, projections })
+    Ok(QuotientIndex {
+        vertex_count,
+        component,
+        lca,
+        merge_weight,
+        anchors,
+        bands,
+        band_local,
+    })
+}
+
+/// Builds minimum-spanning-forest bottleneck bands and projects endpoint pairs.
+#[cfg(test)]
+pub(crate) fn build_quotients(
+    vertex_count: usize,
+    edges: &[(usize, usize, u128)],
+    pairs: &[(usize, usize)],
+) -> Result<QuotientBands, QuotientError> {
+    let index = build_quotient_index(vertex_count, edges)?;
+    let mut projections = Vec::with_capacity(pairs.len());
+    for (i, &(x, y)) in pairs.iter().enumerate() {
+        projections.push(index.project(x, y, i)?);
+    }
+    Ok(QuotientBands {
+        bands: index.bands,
+        projections,
+    })
 }
 
 #[cfg(test)]

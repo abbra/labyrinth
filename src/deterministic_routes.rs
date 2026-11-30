@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
-use crate::kintali::{EstimatorError, estimate_distances};
+use crate::kintali::{EstimatorError, StaticEstimator};
 
 /// The common certificate stretch, represented exactly as a power of two.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -231,22 +231,34 @@ fn is_set_aside(weight: u128, anchor: u128, scale: u128) -> Result<bool, RouteEr
     Ok(weight >= limit)
 }
 
+fn estimate_with_cache(
+    vertex_count: usize,
+    support: &[SupportEdge],
+    pairs: &[(usize, usize)],
+    cache: &mut Option<StaticEstimator>,
+) -> Result<Vec<u128>, RouteError> {
+    if cache.is_none() {
+        let edges: Vec<_> = support.iter().map(|e| (e.u, e.v, e.weight)).collect();
+        *cache = Some(StaticEstimator::new(vertex_count, &edges)?);
+    }
+    let estimator = cache
+        .as_mut()
+        .expect("static estimator cache was just initialized");
+    estimator
+        .query_values(pairs)?
+        .into_iter()
+        .map(|value| value.ok_or(RouteError::DisconnectedSupport))
+        .collect()
+}
+
+#[cfg(test)]
 fn estimate(
     vertex_count: usize,
     support: &[SupportEdge],
     pairs: &[(usize, usize)],
 ) -> Result<Vec<u128>, RouteError> {
-    let edges: Vec<_> = support.iter().map(|e| (e.u, e.v, e.weight)).collect();
-    let estimates = estimate_distances(vertex_count, &edges, pairs)?;
-    estimates
-        .query_indices
-        .into_iter()
-        .map(|index| {
-            index
-                .map(|i| estimates.table[i])
-                .ok_or(RouteError::DisconnectedSupport)
-        })
-        .collect()
+    let mut cache = None;
+    estimate_with_cache(vertex_count, support, pairs, &mut cache)
 }
 
 fn augment_failed(
@@ -466,6 +478,7 @@ fn certify_bands(
     bands: &[(u128, Vec<usize>)],
     params: &RouteParameters,
     support: &mut Vec<SupportEdge>,
+    estimator_cache: &mut Option<StaticEstimator>,
 ) -> Result<(), RouteError> {
     let mut contracted = Dsu::new(vertex_count);
     let mut forest_cursor = 0;
@@ -521,7 +534,7 @@ fn certify_bands(
         }
         for ids in batch_requests.values() {
             let pairs: Vec<_> = ids.iter().map(|&i| (reps[i].u, reps[i].v)).collect();
-            let values = estimate(vertex_count, support, &pairs)?;
+            let values = estimate_with_cache(vertex_count, support, &pairs, estimator_cache)?;
             let mut failed = Vec::new();
             for (&i, value) in ids.iter().zip(values) {
                 let threshold = params
@@ -532,7 +545,13 @@ fn certify_bands(
                     failed.push((i, quotient_endpoints[i].0, quotient_endpoints[i].1));
                 }
             }
-            augment_failed(labels.len(), &failed, reps, support);
+            if !failed.is_empty() {
+                let prev_len = support.len();
+                augment_failed(labels.len(), &failed, reps, support);
+                if support.len() != prev_len {
+                    *estimator_cache = None;
+                }
+            }
         }
     }
     Ok(())
@@ -544,11 +563,12 @@ fn build_certificates(
     input_to_rep: &[usize],
     support: &[SupportEdge],
     common_factor: CommonFactor,
+    estimator_cache: &mut Option<StaticEstimator>,
 ) -> Result<RouteCertificates, RouteError> {
     // The final table groups requests by one common upper bound. Its minimum request
     // weight certifies every member, as all equal-table entries share an estimate.
     let pairs: Vec<_> = reps.iter().map(|e| (e.u, e.v)).collect();
-    let estimates = estimate(vertex_count, support, &pairs)?;
+    let estimates = estimate_with_cache(vertex_count, support, &pairs, estimator_cache)?;
     let mut groups = BTreeMap::<u128, u128>::new();
     for (i, &z) in estimates.iter().enumerate() {
         let min = groups.entry(z).or_insert(reps[i].weight);
@@ -605,13 +625,23 @@ pub(crate) fn certify_routes(
     let mut support = forest.clone();
     let params = RouteParameters::derive(vertex_count, reps.len())?;
     let bands = partition_bands(&reps, &forest, &bottleneck, params.scale)?;
-    certify_bands(vertex_count, &reps, &forest, &bands, &params, &mut support)?;
+    let mut estimator_cache = None;
+    certify_bands(
+        vertex_count,
+        &reps,
+        &forest,
+        &bands,
+        &params,
+        &mut support,
+        &mut estimator_cache,
+    )?;
     build_certificates(
         vertex_count,
         &reps,
         &input_to_rep,
         &support,
         params.common_factor,
+        &mut estimator_cache,
     )
 }
 
