@@ -46,7 +46,8 @@ impl LineFilter for All<'_> {
     }
 }
 
-/// Markdown furniture: headings, bullets, quotes, tables, and link-only lines.
+/// Markdown furniture: headings, bullets, quotes, tables, thematic breaks,
+/// and link-only lines.
 struct MarkdownFilter;
 
 impl LineFilter for MarkdownFilter {
@@ -54,8 +55,46 @@ impl LineFilter for MarkdownFilter {
         let line = line.trim();
         line.is_empty()
             || !(line.starts_with(['#', '>', '|', '`', '*'])
+                || line.starts_with("--") // --- breaks, kramdown-rfc markers
                 || line.starts_with("- ")
                 || is_link_only(line))
+    }
+}
+
+/// Stateful style: drop YAML/TOML front matter at the very top of a file
+/// (`---` … `---` or `+++` … `+++`). The block closes at the next line that
+/// starts with the opening token — also the kramdown-rfc style `--- abstract`.
+/// Any other first line disables the filter for the rest of the document.
+struct FrontMatterFilter {
+    inside: Option<&'static str>,
+    possible: bool,
+}
+
+impl Default for FrontMatterFilter {
+    fn default() -> Self {
+        Self { inside: None, possible: true }
+    }
+}
+
+impl LineFilter for FrontMatterFilter {
+    fn keep(&mut self, line: &str) -> bool {
+        let line = line.trim();
+        if let Some(tok) = self.inside {
+            if line.starts_with(tok) {
+                self.inside = None;
+            }
+            return false;
+        }
+        if !self.possible {
+            return true;
+        }
+        if line == "---" || line == "+++" {
+            self.inside = Some(if line == "---" { "---" } else { "+++" });
+            false
+        } else {
+            self.possible = false;
+            true
+        }
     }
 }
 
@@ -156,9 +195,14 @@ fn cosine(a: &HashMap<String, u32>, b: &HashMap<String, u32>, norm_a: f64, norm_
 
 /// Default filter chain: markdown furniture plus fenced code blocks.
 fn summarize(text: &str, keep: usize) -> Vec<usize> {
+    let mut front = FrontMatterFilter::default();
     let mut markdown = MarkdownFilter;
     let mut fences = CodeFenceFilter::default();
-    let mut all = All(vec![&mut markdown as &mut dyn LineFilter, &mut fences]);
+    let mut all = All(vec![
+        &mut front as &mut dyn LineFilter,
+        &mut markdown,
+        &mut fences,
+    ]);
     summarize_with(text, keep, &mut all)
 }
 
@@ -307,9 +351,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .nth(2)
         .and_then(|k| k.parse().ok())
         .unwrap_or(3);
+    let mut front = FrontMatterFilter::default();
     let mut markdown = MarkdownFilter;
     let mut fences = CodeFenceFilter::default();
-    let mut all = All(vec![&mut markdown as &mut dyn LineFilter, &mut fences]);
+    let mut all = All(vec![
+        &mut front as &mut dyn LineFilter,
+        &mut markdown,
+        &mut fences,
+    ]);
     let sents = sentences(&text, &mut all);
     println!("sentences: {}", sents.len());
     for i in summarize(&text, keep) {
@@ -352,6 +401,23 @@ mod tests {
         assert_eq!(
             sentences(fenced, &mut CodeFenceFilter::default()),
             vec!["Before.", "After."]
+        );
+        // Front matter at the top: dropped up to the closing kramdown-rfc
+        // style marker; a later --- section marker is furniture, not content.
+        let rfc = "---\ntitle: Draft\nabbrev: X\n--- abstract\nThe mechanism MUST work.\n--- middle\nBody prose here.";
+        let mut front = FrontMatterFilter::default();
+        let mut markdown = MarkdownFilter;
+        let mut all = All(vec![&mut front as &mut dyn LineFilter, &mut markdown]);
+        assert_eq!(
+            sentences(rfc, &mut all),
+            vec!["The mechanism MUST work.", "Body prose here."]
+        );
+        // A --- thematic break after real content: no front matter, breaks kept
+        // out by MarkdownFilter alone, document unaffected.
+        let breaks = "Real prose.\n---\nMore prose.";
+        assert_eq!(
+            sentences(breaks, &mut MarkdownFilter),
+            vec!["Real prose.", "More prose."]
         );
         // MarkdownFilter alone rejects the ``` fence lines, but composing
         // must still feed them to the stateful fence style: the code inside
