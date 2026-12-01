@@ -25,5 +25,6 @@
 # Developer Guide
 
 - [Architecture Overview](developer/architecture.md)
+- [Summarizer Example](developer/examples.md)
 - [Testing](developer/testing.md)
 - [Contributing](developer/contributing.md)
