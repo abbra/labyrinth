@@ -36,6 +36,18 @@ Build the browser-only demo (wasm-bindgen 0.2.129) and run the test suite
 with `scripts/local-ci.sh` — see
 [Installation](https://abbra.github.io/labyrinth/getting-started/installation.html).
 
+## Examples
+
+`examples/summarize.rs` is a prototype extractive summarizer built on
+`WeightedGraph`: it splits text into sentences, picks seed sentences by
+keyword frequency, scores every sentence by distance from the seeds plus a
+position prior, and selects with greedy MMR. See
+[Summarizer Example](https://abbra.github.io/labyrinth/developer/examples.html).
+
+```bash
+cargo run --release --example summarize
+```
+
 ## Solvers
 
 | Method | Idea |
