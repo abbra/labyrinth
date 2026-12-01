@@ -165,7 +165,22 @@ fn sentences(text: &str, filter: &mut dyn LineFilter) -> Vec<String> {
         }
     }
     flush(&mut buf, &mut out);
-    out
+    // A fragment opening with a lowercase letter is a continuation of the
+    // preceding sentence: the splitter cut at a period inside inline code,
+    // or furniture flushed the buffer mid-paragraph.
+    let mut merged: Vec<String> = Vec::with_capacity(out.len());
+    for s in out {
+        let continuation =
+            merged.last().is_some() && s.chars().next().is_some_and(char::is_lowercase);
+        if continuation {
+            let prev = merged.last_mut().unwrap();
+            prev.push(' ');
+            prev.push_str(&s);
+        } else {
+            merged.push(s);
+        }
+    }
+    merged
 }
 
 fn flush(buf: &mut String, out: &mut Vec<String>) {
@@ -439,6 +454,18 @@ mod tests {
         let mut ban = Ban("More");
         let mut all = All(vec![&mut markdown as &mut dyn LineFilter, &mut ban]);
         assert_eq!(sentences(text, &mut all), vec!["Prose with a period."]);
+    }
+
+    #[test]
+    fn merges_lowercase_fragments() {
+        let text = "Key derivation uses HKDF. derivation rules apply here.";
+        assert_eq!(
+            sentences(text, &mut MarkdownFilter),
+            vec!["Key derivation uses HKDF. derivation rules apply here."]
+        );
+        // The first fragment has no predecessor: it stays as-is.
+        let lead = "lowercase start is still a sentence.";
+        assert_eq!(sentences(lead, &mut MarkdownFilter), vec![lead]);
     }
 
     #[test]
